@@ -157,7 +157,7 @@ Prerequisites:
 
 - Docker.
 - An extracted zl_robot release (the runtime); point `ZL_RUNTIME` at it (default
-  `$HOME/.cache/zl_robot/1.2.26/x/zl_robot-1.2.26-linux-amd64`). It is mounted read-only at `/opt/zl_robot`, never
+  `$HOME/.cache/zl_robot/1.2.28/x/zl_robot-1.2.28-linux-amd64`). It is mounted read-only at `/opt/zl_robot`, never
   copied into the image.
 - Brain workspaces (e.g. `zl_robocup_brain_demo`) checked out next to this repository, or anywhere under
   `ZL_WORKSPACES` (default: this repository's parent directory; `ZL_BRAIN_WS` picks the default brain).

@@ -17,6 +17,10 @@ This product includes software developed by third parties:
    - Local divergence: the vendored tree includes local changes (the
      robot_active_mask parameter; collision disabled for parked/off-field
      robots).
+   - Runtime: the simulator is run against the zl_robot v1.2.28 runtime release,
+     mounted read-only (never copied); the vendored sources above are unchanged
+     since v1.2.26 and the vendored message interfaces only gained the constants
+     STATE_ESTOP (RobotState), TYPE_EXTERNAL and TYPE_RUN_LOW (JointCommands).
    - Upstream baseline: the vendor-time worktree contained uncommitted
      changes; the vendored files above are the authoritative baseline.
 
