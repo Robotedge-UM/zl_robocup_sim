@@ -23,6 +23,9 @@ uint8 TYPE_ZERO_MOMENT=1
 uint8 TYPE_DAMPING=2
 uint8 TYPE_PREPARE=3
 uint8 TYPE_RUN=4
+# zl_robot 1.2.28 values: external candidate frames and low-priority RL run frames.
+uint8 TYPE_EXTERNAL=5
+uint8 TYPE_RUN_LOW=6
 
 # 命令帧类型，下游（robot_control）据此决定处理策略：PREPARE 触发多周期插值，RUN/DAMPING 正常平滑输出。
 uint8 type

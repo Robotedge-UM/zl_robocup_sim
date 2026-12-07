@@ -27,6 +27,8 @@ uint8 STATE_FAULT=10
 uint8 STATE_DAMP=11
 # 关闭或下电流程。
 uint8 STATE_SHUTDOWN=12
+# Fence e-stop latched state (zl_robot 1.2.28).
+uint8 STATE_ESTOP=13
 
 # 标准消息头；stamp 为状态生成时间。
 std_msgs/Header header
