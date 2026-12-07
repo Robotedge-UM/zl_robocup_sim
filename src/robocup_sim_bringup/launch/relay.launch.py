@@ -8,6 +8,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -24,6 +25,10 @@ def generate_launch_description():
             "perception_source", default_value="gt",
             description="gt = relay GT ball, fov = relay GT ball only while it is in the "
                         "head-camera FOV, yolo = external YOLO node publishes the ball"),
+        DeclareLaunchArgument(
+            "goal_normal_outward", default_value="true",
+            description="perception/target_goal_normal = outward normal of the attacked goal "
+                        "(zl_robot convention); false = the attack direction itself"),
         DeclareLaunchArgument("fov_h_deg", default_value="89.0"),
         DeclareLaunchArgument("fov_v_deg", default_value="58.0"),
         Node(
@@ -39,6 +44,8 @@ def generate_launch_description():
                 "ball_timeout_sec": LaunchConfiguration("ball_timeout_sec"),
                 "goal_timeout_sec": LaunchConfiguration("goal_timeout_sec"),
                 "perception_source": LaunchConfiguration("perception_source"),
+                "goal_normal_outward": ParameterValue(
+                    LaunchConfiguration("goal_normal_outward"), value_type=bool),
                 "fov_h_deg": LaunchConfiguration("fov_h_deg"),
                 "fov_v_deg": LaunchConfiguration("fov_v_deg"),
             }],

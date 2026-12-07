@@ -190,6 +190,7 @@ class SimRelayNode : public rclcpp::Node {
     ball_timeout_sec_ = this->declare_parameter<double>("ball_timeout_sec", 0.5);
     goal_timeout_sec_ = this->declare_parameter<double>("goal_timeout_sec", 1.0);
     perception_source_ = this->declare_parameter<std::string>("perception_source", "gt");
+    goal_normal_outward_ = this->declare_parameter<bool>("goal_normal_outward", true);
     fov_h_deg_ = this->declare_parameter<double>("fov_h_deg", 89.0);
     fov_v_deg_ = this->declare_parameter<double>("fov_v_deg", 58.0);
     yolo_ = (perception_source_ == "yolo");
@@ -387,7 +388,9 @@ class SimRelayNode : public rclcpp::Node {
       e->target_dest_pub->publish(target_dest);
 
       // 进攻方向（世界系）：A = -x，B = +x；转到基座系并归一化。
-      const double dir_x = e->team_a ? -1.0 : 1.0;
+      // perception/target_goal_normal 的约定（zl_robot t4_kicking：破门方向 = -法线）是球门的
+      // 门外法线（从门内指向场内），即进攻方向取反；goal_normal_outward:=false 发布进攻方向本身。
+      const double dir_x = (e->team_a ? -1.0 : 1.0) * (goal_normal_outward_ ? -1.0 : 1.0);
       double nx = 0.0, ny = 0.0, nz = 0.0;
       WorldToBase(rot, std::array<double, 3>{{0.0, 0.0, 0.0}}, dir_x, 0.0, 0.0,
                   &nx, &ny, &nz);
@@ -409,6 +412,7 @@ class SimRelayNode : public rclcpp::Node {
   double ball_timeout_sec_{0.5};
   double goal_timeout_sec_{1.0};
   std::string perception_source_{"gt"};
+  bool goal_normal_outward_{true};
   bool yolo_{false};
   bool fov_{false};
   double fov_h_deg_{89.0};
