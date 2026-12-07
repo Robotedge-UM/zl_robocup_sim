@@ -998,5 +998,142 @@ class AbMatchSeedTests(unittest.TestCase):
             self.assertIn(s, src)
 
 
+class PolicyShowcaseTests(unittest.TestCase):
+    """policy_showcase.py: scenario file, caption texts, run checks (no ROS, no sim, no ffmpeg)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import policy_showcase as ps
+        cls.ps = ps
+        cls.doc = ps.load_policies(HERE / "scenarios" / "policies_1_2_28.yaml")
+
+    def pol(self, name):
+        return next(p for p in self.doc["policies"] if p["name"] == name)
+
+    def test_builtin_file_has_the_five_policies(self):
+        names = [p["name"] for p in self.doc["policies"]]
+        self.assertEqual(names, ["z01_stdpw_down", "z01_raise_up_waist", "z01_parallel_waist_payload",
+                                 "z01_carry_handover_walk", "t4_kicking"])
+        tags = {p["name"]: p["tag"] for p in self.doc["policies"]}
+        self.assertEqual({t for n, t in tags.items() if t == "NEW"}, {"NEW"})
+        self.assertEqual([n for n, t in tags.items() if t == "UPDATED"], ["z01_carry_handover_walk", "t4_kicking"])
+        self.assertEqual(self.doc["robot"], "robot_05")
+        self.assertEqual(self.doc["home_model"], "z01_pa_walk")
+
+    def test_kick_scenario_puts_the_ball_ahead_of_the_robot(self):
+        p = self.pol("t4_kicking")
+        self.assertAlmostEqual(p["ball"][0] - p["robot_pose"][0], 0.6)
+        self.assertAlmostEqual(p["ball"][1], p["robot_pose"][1])
+
+    def test_carry_scenario_runs_motions_0_1_2(self):
+        acts = [s["action"] for s in self.pol("z01_carry_handover_walk")["steps"] if s["do"] == "motion"]
+        self.assertEqual(acts, ["z01_carry_1", "z01_carry_2", "z01_carry_3"])
+
+    def test_select(self):
+        self.assertEqual([p["name"] for p in self.ps.select(self.doc, "t4_kicking, z01_stdpw_down")],
+                         ["t4_kicking", "z01_stdpw_down"])
+        self.assertEqual(len(self.ps.select(self.doc, None)), 5)
+        with self.assertRaises(self.ps.ShowcaseError):
+            self.ps.select(self.doc, "nope")
+
+    def test_bad_files_are_refused(self):
+        ps = self.ps
+        good = {"name": "m", "tag": "NEW", "alias": "a", "alias_en": "b", "what": "w", "robot_pose": [0, 0, 0],
+                "steps": [{"do": "hold", "secs": 1}]}
+        self.assertEqual(ps.parse_doc({"policies": [good]})["policies"][0]["steps"], [{"do": "hold", "secs": 1.0}])
+        for bad in (dict(good, tag="OLD"), dict(good, robot_pose=[0, 0]), dict(good, steps=[]),
+                    dict(good, steps=[{"do": "dance"}]), dict(good, steps=[{"do": "hold"}]),
+                    dict(good, steps=[{"do": "hold", "secs": 0}]), dict(good, steps=[{"do": "switch"}]),
+                    dict(good, steps=[{"do": "hold", "secs": 1, "bogus": 1}]), dict(good, check={"bogus": 1}),
+                    dict(good, ball=[1]), dict(good, name="a b")):
+            with self.assertRaises(ps.ShowcaseError, msg=str(bad)):
+                ps.parse_doc({"policies": [bad]})
+        with self.assertRaises(ps.ShowcaseError):
+            ps.parse_doc({"policies": [good, good]})   # duplicate names
+        with self.assertRaises(ps.ShowcaseError):
+            ps.parse_doc({"policies": []})
+
+    def test_captions(self):
+        ps = self.ps
+        p = self.pol("z01_carry_handover_walk")
+        self.assertEqual(ps.title_text(p), "z01_carry_handover_walk  [UPDATED]")
+        self.assertEqual(ps.subtitle_text(p), "lift / carry handover")
+        self.assertEqual(ps.status_text("z01_stdpw_down", "rl_active"),
+                         "rl_manager active_model: z01_stdpw_down   state: rl_active")
+        self.assertEqual(ps.status_text("", ""), "rl_manager active_model: -   state: -")
+        self.assertEqual(ps.step_text({"do": "switch", "model": "t4_kicking"}), "switch_model t4_kicking")
+        self.assertEqual(ps.step_text({"do": "cmd_vel", "secs": 6.0, "vx": 0.3, "vy": 0.0, "wz": 0.0}),
+                         "cmd_vel vx 0.3 (6 s)")
+        self.assertEqual(ps.step_text({"do": "motion", "action": "z01_carry_2", "secs": 5.0, "vx": 0.15, "vy": 0.0,
+                                       "wz": 0.0}), "input/intent switch_motion z01_carry_2 + cmd_vel vx 0.15 (5 s)")
+        self.assertEqual(ps.step_text({"do": "hold", "secs": 3.0, "note": "text"}), "text")
+        self.assertIn("switch_motion z01_carry_3", ps.commanded_text(p))
+        self.assertNotIn("walk policy", ps.commanded_text(self.pol("z01_raise_up_waist")))   # `home` is not a command shown
+
+    def test_cards_list_new_and_updated(self):
+        ps = self.ps
+        lines = [t for t, _, _ in ps.title_card_lines(self.doc["policies"], "1.2.28")]
+        self.assertIn("NEW", lines)
+        self.assertIn("UPDATED", lines)
+        self.assertTrue(any("t4_kicking" in t for t in lines))
+        self.assertTrue(any("1.2.28" in t for t in lines))
+        res = [{"policy": self.pol("t4_kicking"), "ok": True, "note": "the ball moved 7.5 m", "checks": []},
+               {"policy": self.pol("z01_raise_up_waist"), "ok": False, "note": "fell", "checks": []}]
+        rows = ps.table_rows(res)
+        self.assertEqual(rows[0][:3], ["t4_kicking", "UPDATED", "yes"])
+        self.assertEqual(rows[1][:3], ["z01_raise_up_waist", "NEW", "NO"])
+        card = [t for t, _, _ in ps.card_table_lines(res)]
+        self.assertTrue(any(t.startswith("t4_kicking") and "yes" in t for t in card))
+        md = ps.summary_md(res, self.doc, "1.2.28")
+        self.assertIn("| `z01_raise_up_waist` | NEW | 安全蹲起 (safe rise from squat) | **NO** |", md)
+
+    def test_segments(self):
+        seg = self.ps.segments([(0.0, "a"), (1.0, "a"), (2.0, "b"), (3.5, "a")], 5.0)
+        self.assertEqual(seg, [(0.0, 2.0, "a"), (2.0, 3.5, "b"), (3.5, 5.0, "a")])
+        self.assertEqual(self.ps.segments([], 5.0), [])
+
+    def rows(self, spec):
+        """spec: [(t, model, alt, (x, y), (bx, by), home)]"""
+        return [{"t": t, "model": m, "alt": a, "pose": xy, "ball": b, "home": h} for t, m, a, xy, b, h in spec]
+
+    def test_evaluate_squat(self):
+        tl = self.rows([(0.5, "z01_stdpw_down", 0.8, (0, 0), (5, 3), False), (6.0, "z01_stdpw_down", 0.25, (0, 0), (5, 3), False)])
+        res = self.ps.evaluate({"model_seen": "z01_stdpw_down", "model_stays": "z01_stdpw_down", "alt_below": 0.3}, tl, [])
+        self.assertTrue(self.ps.run_ok(res))
+        res = self.ps.evaluate({"model_seen": "z01_stdpw_down", "alt_below": 0.1}, tl, [])
+        self.assertFalse(self.ps.run_ok(res))
+
+    def test_evaluate_fall_is_not_ok(self):
+        tl = self.rows([(0.5, "z01_raise_up_waist", 0.22, (0, 0), (5, 3), False),
+                        (5.0, "z01_raise_up_waist", 0.10, (0, 0), (5, 3), False),
+                        (9.6, "z01_pa_walk", 0.09, (0, 0), (5, 3), False),
+                        (12.0, "z01_pa_walk", 0.8, (0, 0), (5, 3), True)])
+        chk = {"model_seen": "z01_raise_up_waist", "model_stays": "z01_raise_up_waist", "alt_above": 0.7}
+        res = self.ps.evaluate(chk, tl, [])
+        self.assertEqual([c["ok"] for c in res], [True, False, False])
+        self.assertIn("z01_pa_walk", res[1]["detail"])
+
+    def test_evaluate_model_never_active_and_refused_switch(self):
+        tl = self.rows([(0.5, "z01_pa_walk", 0.8, (0, 0), (5, 3), False)])
+        res = self.ps.evaluate({"model_seen": "t4_kicking"}, tl, [{"do": "switch", "model": "t4_kicking", "ok": False, "msg": "nope"}])
+        self.assertFalse(self.ps.run_ok(res))
+        self.assertTrue(any(c["check"] == "switch_accepted" for c in res))
+        self.assertFalse(self.ps.run_ok([]))   # nothing checked is not OK
+
+    def test_evaluate_walk_and_kick(self):
+        tl = self.rows([(0.5, "m", 0.84, (0, 0), (-0.4, 0), False), (6.0, "m", 0.84, (1.5, 0.5), (6.6, 0.1), False)])
+        res = self.ps.evaluate({"travelled_at_least": 1.0, "ball_moved_at_least": 1.0, "ball_dx_at_least": 0.5}, tl, [])
+        self.assertTrue(self.ps.run_ok(res))
+        res = self.ps.evaluate({"ball_dx_at_least": 0.5}, self.rows([(0.5, "m", 0.8, (0, 0), (0, 0), False), (1.0, "m", 0.8, (0, 0), (-2, 0), False)]), [])
+        self.assertFalse(self.ps.run_ok(res))   # kicked the wrong way
+        ev = [{"do": "motion", "rejected": 0}, {"do": "motion", "rejected": 2}]
+        self.assertFalse(self.ps.run_ok(self.ps.evaluate({"no_rejected_intents": True}, tl, ev)))
+        self.assertTrue(self.ps.run_ok(self.ps.evaluate({"no_rejected_intents": True}, tl, ev[:1])))
+
+    def test_relay_publishes_the_outward_goal_normal(self):
+        src = (HERE.parent.parent / "src/robocup_sim_bridge/src/sim_relay_node.cpp").read_text()
+        self.assertIn("goal_normal_outward", src)
+
+
 if __name__ == "__main__":
     unittest.main()

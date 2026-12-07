@@ -18,6 +18,7 @@ prefix; inside the container, give brain workspaces by their host path (they are
 | `before_after.py` | One command: a scenario file on two brain workspaces, side-by-side video and `summary.md`. |
 | `side_by_side.py` | Joins the clips of two brains into one video (used by `before_after.py`). |
 | `orbit_scenario.py` | `scenario.py` on the built-in goal-side-orbit file (`scenarios/goal_side_orbit.yaml`). |
+| `policy_showcase.py` | One simple scenario per zl_robot runtime policy on one robot, no brain: captioned clips, compilation, `summary.md`. |
 
 ## Prerequisites
 
@@ -325,6 +326,52 @@ Cameras: `{"type":"free","lookat":[x,y,z],"distance":d,"azimuth":a,"elevation":e
 `{"type":"behind","robot":"robot_0N","distance":d,"elevation":e,"height":z}` (azimuth follows the robot's heading;
 looks at the robot's x, y at height z). The ball always gets a marker. There is no text in the renderer; add it with
 ffmpeg `drawtext`. Bad input makes `sim_replay` exit non-zero with a message.
+
+## Showcasing runtime policies
+
+`policy_showcase.py` shows what the zl_robot runtime's policies do in this sim, one simple scenario each, on ONE robot
+(`robot_05`, team B) with no brain: the tool itself commands the robot through the runtime's own interfaces. The built-in
+file `scenarios/policies_1_2_28.yaml` covers what is new or updated in runtime 1.2.28: `z01_stdpw_down` (safe squat
+down), `z01_raise_up_waist` (safe rise from squat), `z01_parallel_waist_payload` (payload walk), `z01_carry_handover_walk`
+(lift / carry handover, updated), `t4_kicking` (kick, updated adapter).
+
+1. Bring up the sim and the control stack for that one robot, no brain, and stand it up:
+
+   ```
+   docker/sim.sh sim up --role sim --robots robot_05 --headless
+   docker/sim.sh sim up --role control --robots robot_05
+   docker/sim.sh sim standup
+   ```
+
+2. On the host (docker, ffmpeg; `$DISPLAY` set for the render): `python3 tools/strategy/policy_showcase.py`
+   (`--only a,b` for some policies, `--list` to see what each commands, `--out DIR`, `--render-only` to redo the videos
+   from an earlier run, `--no-render` for the scenarios alone). The exit code is 1 when a policy did not run OK.
+
+For each policy the tool (inside the container) gets the robot standing on the walk policy `z01_pa_walk` (the
+`robocup_sim standup` code path, `tools/standup.py`, when it is not up), teleports it and the ball with
+`/sim/set_robot_pose_05` and `/sim/set_ball_pose`, runs the `setup` steps (not recorded), starts the state log
+(`/sim/statelog`), and runs the `steps`: `rl_manager/switch_model` to the policy, `cmd_vel`, `input/intent` with
+`intent_type=motion, command=switch_motion, action=<selector>` (the carry policy's selectors are `z01_carry_1` ..
+`z01_carry_3`, motion ids 0 to 2), and back to the walk policy. Every 0.1 s it samples what the robot itself reports:
+`state`, `rl_manager/status` `active_model`, IMU altitude, ground-truth pose and ball. A policy counts as "ran OK" only
+if its `check` holds on those reports (the model really became active, stayed active, the robot is still up, it moved,
+the ball went towards the +x goal, no `switch_motion` was rejected), not because a video exists. `t4_kicking` needs
+`perception/ball` and `perception/target_goal_normal` too: the sim's relay publishes them from ground truth, the normal
+being the outward normal of the attacked goal (`goal_normal_outward`, topics.md), (-1, 0) for the +x goal, which the
+runtime's `t4_kicking` reads as `goal_dir = atan2(-n_y, -n_x)`.
+
+Then, on the host, `sim_replay` renders each log from two cameras (a wide 3/4 view and a close-up side view that shows
+the posture), ffmpeg draws the captions (policy and what it is, NEW or UPDATED, the step that is commanded, and the
+`active_model` and `state` the robot reports, changing as they change), and the clips are joined with title cards and a
+summary table. Output in `--out` (default `results/policies_1_2_28`): `<policy>.mp4`, `compilation.mp4`, `summary.md`,
+and `work/` (state logs, `<policy>.json` with the robot's reports, raw renders).
+
+A scenario file is YAML: `robot`, `home_model`, `runtime`, and `policies`, each with `name` (the registered model),
+`tag` (`NEW`/`UPDATED`), `alias` (the runtime's `rl_models.csv` alias) and `alias_en` (its translation), `what`,
+`robot_pose` `[x, y, theta]` in the world frame (team B's own frame), optional `ball`, optional `setup` steps, `steps`
+(`switch`, `hold`, `cmd_vel`, `motion`, `home`; a step may carry a `note` for the caption) and `check` (`model_seen`,
+`model_stays`, `alt_below`, `alt_above`, `travelled_at_least`, `ball_moved_at_least`, `ball_dx_at_least`,
+`no_rejected_intents`). Add a policy by adding an entry; the logic is unit tested in `test_strategy_tools.py`.
 
 ## Match comparison with highlights
 
