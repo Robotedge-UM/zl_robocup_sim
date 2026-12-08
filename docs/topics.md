@@ -12,6 +12,7 @@
 | `/<r>/imu/nav_all` | yesense_interface/NavAll | sim → zl |
 | `/<r>/camera/{color,depth}/...` | sensor_msgs | sim（默认关闭） |
 | `/sim/ball_pose`、`/sim/ball_twist` | geometry_msgs | sim |
+| `/sim/ball_contact` | std_msgs/String（JSON） | sim → match |
 | `/sim/goal_team_a`、`/sim/goal_team_b` | geometry_msgs/Point | sim |
 | `/sim/set_ball_pose`、`/sim/set_ball_twist` | geometry_msgs | match → sim |
 | `/sim/set_robot_pose_0N` | geometry_msgs/Pose2D（世界系 x, y, theta） | 工具 → sim（把该机器人站立放到指定位姿 / place the robot there, standing） |

@@ -3,13 +3,13 @@
 
 职责（域 10，与 sim / zl 栈同域直连）：
   1) 边裁：盯 /sim/ball_pose（球真值，MuJoCo 世界系），球越线即按足球规则处置：
-       边线 |y|>4.5            -> 界外球（GC 二级 9），触球方出界则球权归对方；
-       底线 |x|>7.0 非进门区   -> 防守方碰出=角球（7），进攻方踢出=球门球（8）；
-       底线 |x|>7.0 且 |y|<1.30 且 z<1.3 -> 进球（与 sim CheckBallGoalReset 同一判定）；
+       边线 |y|>7.0            -> 界外球（GC 二级 9），触球方出界则球权归对方；
+       底线 |x|>11.0 非进门区  -> 防守方碰出=角球（7），进攻方踢出=球门球（8）；
+       底线 |x|>11.0 且 |y|<1.30 且 z<1.8 -> 进球（Large 门 2.6x1.8m）；
      无触球记录时按"防守方碰出"处理（球权归对方/进攻方）。
   2) 摆球：把球摆回场内（/sim/set_ball_pose 幂等重发 + 清零球速 /sim/set_ball_twist），
-      摆点内缩 0.60m：边线 (clamp(x),±3.90)、角球 (±6.40,±3.90)、球门球 (±5.80,clamp(y,±2))、
-      进球回场心 (0,0)；球飞出仿真范围（|x|>10/|y|>7/z<-0.5）兜底收回场心。
+      摆点内缩 0.60m：边线 (clamp(x),±6.40)、角球 (±10.40,±6.40)、球门球 (±9.80,clamp(y,±2.5))、
+      进球回场心 (0,0)；球飞出仿真范围（|x|>14/|y|>10/z<-0.5）兜底收回场心。
       （2026-10-09 由 0.15m 加大到 0.40m；再按联调反馈 0.40→0.60m：机器人在球附近
       走动蹭碰仍会把贴线球带出界——日志实证同一点位 14s 内连续再判；0.60m 留出更大容错，
       仍 > brain 判罚到位容差 0.2m）
@@ -22,18 +22,23 @@
       （referee_ui 另有 30s 兜底超时，防机器人故障永久挂起）——修正
       “没到位就 SET→PLAYING，恢复比赛后仓促触球把球再弄出界”的循环。
       our/opp 以 referee_ui 启动参数为准（start_all.sh 用 --team-id 29 --opponent-team-id 39，
-      即 our=A=robot_01~03，攻 x=-7.02 门；如不一致用 --our-side 对齐）。
+      即 our=A=robot_01~03，攻 x=-11.02 门；如不一致用 --our-side 对齐）。
+      队伍归属优先用 --team-map（robocup_sim 从 roster.yaml 自动传入）；独立运行时
+      缺省按名单对半（仅对均衡且 A 在前的名单正确）。
   4) 面板（默认 0.0.0.0:8092，轮询式单页，无外部依赖）：
       GET  /            俯视球场 SVG + 逐机状态/策略链卡片 + 事件流 + 控制按钮
       GET  /api/snapshot 全部数据（JSON）
-      GET  /api/camera/<robot>.mjpg  机器人 YOLO 检测图（/<robot>/soccer/debug/detection_img 的 MJPEG 转发；
-                         首次请求才订阅；需 robocup_sim up --yolo）
       POST /api/command  {"cmd":"set_auto","on":bool} / {"cmd":"place_ball","x":..,"y":..} /
                          {"cmd":"place_center"} / {"cmd":"judge","secondary":7|8|9,"team":"our"|"opp"} /
                          {"cmd":"goal","side":"our"|"opp"}
 
-触球启发式：导航位姿没有触球传感器，用 0.8s 回溯窗口内"机身与球心距离 <0.70m"近似，
-  取窗口内最晚满足者；混战场景可能误判，面板可手动判罚覆盖。
+触球来源（按优先级）：
+  1) /sim/ball_contact：sim 每个物理步从 MuJoCo d->contact 检测的球-机器人真实接触
+     事件（JSON，schema 见 sim_z01_std_robocup 包 README）。出界判罚取“首次越线
+     时刻之前最后一次接触”，并丢弃接触时球心已在界外的追球触碰；这是主路径。
+  2) 邻近回退：没有接触事件（旧仿真/漏报）时，用首次越线时刻之前 2.5s 内
+     “机身与球心距离 <0.70m”近似，取最晚且最近者；混战场景仍可能误判。
+  3) 仍无记录时按原演示默认值，并在日志/面板标注“默认”，面板可手动判罚覆盖。
 
 用法：
   source scripts/joint_test/env_joint_d10.sh        # 或经 match_official.sh 包装
@@ -41,7 +46,8 @@
           --our-side a --http-port 8092           # 单队 3 台
   python3 scripts/joint_test/match_official.py    # 缺省读 active_players.env（六台双队）
 
-依赖：域 10（sim / bridge 在跑）；referee_ui 可选（不可达时仅摆球，联动降级并记事件）。
+依赖：域 10（sim / bridge 在跑）；/sim/ball_contact 由本仓新仿真发布（缺失时自动
+  回退邻近启发式）；referee_ui 可选（不可达时仅摆球，联动降级并记事件）。
 退出码：0 正常退出（--duration 到期 / SIGTERM）；2 环境缺 rclpy 或消息包。
 """
 import argparse
@@ -50,9 +56,7 @@ import math
 import os
 import queue
 import re
-import select
 import signal
-import socket
 import sys
 import threading
 import time
@@ -69,7 +73,6 @@ try:
     from rclpy.qos import (DurabilityPolicy, HistoryPolicy, QoSProfile,
                            ReliabilityPolicy)
     from geometry_msgs.msg import Point, Vector3
-    from sensor_msgs.msg import CompressedImage
     from std_msgs.msg import String
     from yesense_interface.msg import NavAll
     from robot_interfaces.msg import RobotState
@@ -81,28 +84,31 @@ except ImportError as _e:  # 未 source 环境时给可读提示
 
 ROOT = Path(__file__).resolve().parents[2]
 
-CAMERA_FPS = 15.0           # 面板相机流上限 fps（与机器人 debug 图默认一致）
-CAMERA_STALE = 2.0          # 超过该时长没有新检测图 → 面板显示占位提示
-
-# ---- 场地几何（MuJoCo 世界系；与 soccer_field.xml / sim CheckBallGoalReset 一致）----
-FIELD_HALF_LEN = 7.0        # 门线 |x|
-FIELD_HALF_WID = 4.5        # 边线 |y|
-GOAL_MOUTH_HALF_Y = 1.30    # 门柱 |y|
-GOAL_MOUTH_Z = 1.3          # 横梁高判定
-LINE_Z = 1.5                # 球高于该高度越线不算出界（等落地再判）
+# ---- 场地几何（MuJoCo 世界系；与 Large soccer_field_large.xml 一致）----
+FIELD_HALF_LEN = 11.0       # 门线 |x|（场地 22m）
+FIELD_HALF_WID = 7.0        # 边线 |y|（场地 14m）
+GOAL_MOUTH_HALF_Y = 1.30    # 门柱 |y|（门宽 2.6m）
+GOAL_MOUTH_Z = 1.8          # 横梁高判定（Large 门高 1.8m）
+LINE_Z = 2.0                # 球高于该高度越线不算出界（等落地再判）
 BALL_LINE_MARGIN = 0.60     # 摆点内缩 m（2026-10-09 由 0.15 加大到 0.40，再因机器人在球
                             # 附近走动把贴线球蹭出界上调到 0.60；仍 > 到位容差 0.2m）
 OUT_CONFIRM = 0.30          # 出界确认时长 s（连续在界外超过该时长才判，防围球推挤抖动）
 BALL_Z = 0.11               # 摆球高度（sim 会夹到 >=0.11）
-GOAL_KICK_X = 5.80          # 球门球摆点 |x|（门线内 1.2m）
-GOAL_KICK_HALF_Y = 2.0      # 球门球摆点 |y| 上限
-HARD_X, HARD_Y = 10.0, 7.0  # 球飞出仿真范围兜底
+GOAL_KICK_X = 9.80          # 球门球摆点 |x|（门线内 1.2m）
+GOAL_KICK_HALF_Y = 2.5      # 球门球摆点 |y| 上限（球门区半宽）
+HARD_X, HARD_Y = 14.0, 10.0 # 球飞出仿真范围兜底（草地 26x18 外沿再留余量）
 BALL_STALE = 1.5            # 球位静默视为数据断流
 NAV_MAX_AGE = 0.5           # 触球判定只采信该时延内的机身位姿
 
+# ---- 触球判定 ----
+TOUCH_DIST = 0.70           # 邻近回退阈值 m（机身中心到球心；脚部触球约 0.4~0.6m）
+TOUCH_FALLBACK_WINDOW = 2.5 # 邻近回退回溯窗口 s（以“首次越线”时刻为锚点）
+CONTACT_LOOKBACK = 5.0      # 真实接触事件回溯窗口 s（相对首次越线时刻）
+CONTACT_GRACE = 0.10        # 越线后接触消息在途容差 s（只影响接收时刻，不放松“球在场内”）
+CONTACT_MAX = 1000          # 接触事件缓存条数（持续接触 50ms 续报，约够 1 分钟×多机）
+CONTACT_MUTE = 0.10         # 摆球后静默窗口 s：丢弃摆球前发出、摆球后才到的在途事件
+
 # ---- 判罚参数 ----
-TOUCH_DIST = 0.70           # 触球判定距离阈值 m（机身中心到球心；脚部触球约 0.4~0.6m）
-TOUCH_WINDOW = 0.8          # 触球回溯窗口 s
 OUT_LOCK = 2.0              # 出界判定后免疫窗 s（防抖 + 摆球重发窗口）
 GOAL_LOCK = 3.0             # 进球判定后免疫窗 s（等 sim 回中完成）
 RESCUE_COOLDOWN = 3.0       # 兜底收球冷却 s
@@ -249,10 +255,31 @@ class MatchOfficial:
         self.args = args
         self.robots = list(args.robots)
         self.our_side = args.our_side.lower()
-        # 队伍划分：名单前半 = A 队（start_all.sh 生成顺序：A 队在前），与 GT 逐机
-        # gt_world_reverse 派生一致（A=true 守 +x 攻 -x）。
+        # 队伍划分：robocup_sim 用 --team-map 传 roster 的真实 team 字段；独立运行
+        # 未给映射时退回“名单前半 = A”（旧行为，仅对均衡且 A 在前的名单正确）。
         half = (len(self.robots) + 1) // 2
-        self.team_of = {n: ("A" if i < half else "B") for i, n in enumerate(self.robots)}
+        fallback_team = {n: ("A" if i < half else "B") for i, n in enumerate(self.robots)}
+        team_of = {}
+        bad_items = []
+        for item in (getattr(args, "team_map", None) or []):
+            name, sep, team = str(item).partition(":")
+            team = team.upper()
+            if sep and name in fallback_team and team in ("A", "B"):
+                team_of[name] = team
+            else:
+                bad_items.append(str(item))
+        if bad_items:
+            print(f"[match_official] 忽略非法 --team-map 项: {bad_items}", file=sys.stderr)
+        if team_of:
+            missing = [n for n in self.robots if n not in team_of]
+            if missing:
+                print(f"[match_official] --team-map 缺少 {missing}，缺项按名单对半补齐",
+                      file=sys.stderr)
+                for n in missing:
+                    team_of[n] = fallback_team[n]
+            self.team_of = team_of
+        else:
+            self.team_of = fallback_team
         self.our_team = "A" if self.our_side == "a" else "B"
         self.opp_team = "B" if self.our_team == "A" else "A"
         self.auto = not args.no_auto
@@ -273,7 +300,15 @@ class MatchOfficial:
         self.lock_until = 0.0
         self.out_since = None           # 出界确认计时起点（防抖）
         self.fk_hold = None             # 就位放行监视 {secondary, side, ctx, at, ready}（None=无）
-        self.frames = deque(maxlen=60)  # (t, (bx,by)|None, {name:(x,y)}) 供触球回溯
+        self.frames = deque(maxlen=60)  # (t, (bx,by)|None, {name:(x,y)}) 供邻近回退
+        self.contacts = deque(maxlen=CONTACT_MAX)  # /sim/ball_contact 事件（dict）
+        self._contact_lock = threading.Lock()      # ROS 回调线程 ↔ tick/HTTP 线程
+        self.last_contact = None    # 最近一条接触事件（面板显示/调试）
+        self._contact_cnt = 0
+        self._contact_hz = 0.0
+        self._contact_seen = False
+        self._contact_parse_errors = 0
+        self._contacts_muted_until = 0.0
 
         # ---- 摆球幂等重发 ----
         self.spawn_target = None    # (x, y, next_t, left)
@@ -281,7 +316,8 @@ class MatchOfficial:
         # ---- 事件流 / 计数 ----
         self.events = deque(maxlen=300)
         self.counters = {"out": 0, "corner": 0, "goal_kick": 0, "goal": 0,
-                         "rescue": 0, "manual": 0, "referee_ok": 0, "referee_fail": 0}
+                         "rescue": 0, "manual": 0, "referee_ok": 0, "referee_fail": 0,
+                         "contact": 0, "proximity": 0, "default": 0}
         self.last_judge = None      # 最近一次判罚摘要（面板标题条）
 
         # ---- 面板手动命令队列（HTTP 线程 → tick 线程）----
@@ -291,7 +327,6 @@ class MatchOfficial:
         self.pub_set_ball = None
         self.pub_set_twist = None
         self.httpd = None
-        self.cams = None
 
     # ================================================================ 日志 ----
     def log_event(self, kind, msg):
@@ -318,6 +353,39 @@ class MatchOfficial:
 
         node.create_subscription(Point, "/sim/ball_pose", on_ball, qos)
 
+        def on_ball_contact(msg):
+            """sim 每个物理步的球-机器人接触事件（JSON）。只缓存，不在这里判罚。"""
+            try:
+                ev = json.loads(msg.data)
+                robot = str(ev["robot"])
+                x, y, z = float(ev["x"]), float(ev["y"]), float(ev["z"])
+                sim_t = float(ev.get("sim_time", 0.0))
+                dist = float(ev.get("dist", 0.0))
+            except (ValueError, TypeError, KeyError):
+                self._contact_parse_errors += 1
+                if self._contact_parse_errors == 1:
+                    self.log_event("info",
+                                   f"忽略无法解析的 /sim/ball_contact: {msg.data[:160]!r}")
+                return
+            if robot not in self.robots or not all(
+                    math.isfinite(v) for v in (x, y, z, sim_t, dist)):
+                return
+            now = time.time()
+            if now < self._contacts_muted_until:
+                return  # 摆球后短暂静默：丢掉摆球前发出、摆球后才到的在途事件
+            item = {"t": now, "sim_t": sim_t, "robot": robot,
+                    "x": x, "y": y, "z": z, "dist": dist}
+            with self._contact_lock:
+                self.contacts.append(item)
+                self.last_contact = item
+            self._contact_cnt += 1
+            if not self._contact_seen:
+                self._contact_seen = True
+                self.log_event("info",
+                               "已收到 /sim/ball_contact：出界判罚改用真实接触事件")
+
+        node.create_subscription(String, "/sim/ball_contact", on_ball_contact, qos)
+
         for name in self.robots:
             node.create_subscription(NavAll, f"/{name}/imu/nav_all",
                                      self._make_nav_cb(name), qos)
@@ -341,7 +409,6 @@ class MatchOfficial:
             }
 
         node.create_subscription(GameControlData, "/soccer/game_controller", on_gc, qos)
-        self.cams = CameraRelay(node, self.robots)
 
         # 摆球发布必须可靠（sim 的 /sim/set_ball_pose 订阅用默认 reliable，be 发布不匹配）
         self.pub_set_ball = node.create_publisher(Point, "/sim/set_ball_pose", 10)
@@ -371,17 +438,18 @@ class MatchOfficial:
     # ============================================================== 判定核心 ----
     def tick(self):
         now = time.time()
-        if self.cams:
-            self.cams.service()
         self._drain_cmds()
         self._service_spawn(now)
         self._sample_frame(now)
         self._maybe_signal_kicker_ready(now)
 
-        # 球位频率统计（2s 窗）
+        # 球位/触球频率统计（2s 窗）
         if now - self._hz_t >= 2.0:
-            self._ball_hz = self._ball_cnt / (now - self._hz_t)
+            dt = now - self._hz_t
+            self._ball_hz = self._ball_cnt / dt
+            self._contact_hz = self._contact_cnt / dt
             self._ball_cnt = 0
+            self._contact_cnt = 0
             self._hz_t = now
 
         # 数据静默边沿告警（启动初期尚未收到过球位时不报静默）
@@ -404,7 +472,7 @@ class MatchOfficial:
             self._check_lines(now)
 
     def _sample_frame(self, now):
-        """每 tick 采样一帧（球 + 逐机位姿）供触球回溯；位姿过期机位记 None。"""
+        """每 tick 采样一帧（球 + 逐机位姿）供邻近回退；位姿过期机位记 None。"""
         ball_xy = (self.ball[0], self.ball[1]) if self.ball else None
         robs = {}
         for n in self.robots:
@@ -412,19 +480,52 @@ class MatchOfficial:
             robs[n] = (p[0], p[1]) if p and now - p[4] <= NAV_MAX_AGE else None
         self.frames.append((now, ball_xy, robs))
 
-    def _last_toucher(self, now):
-        """回溯窗口内最近的触球机器人名；无记录返回 None。"""
-        best = None  # (t, name)
+    def _contact_toucher(self, cross_t):
+        """首次越线时刻之前最后一次真实接触的机器人名，或 None。
+
+        过滤条件：
+          - 接收时刻在 [cross_t-CONTACT_LOOKBACK, cross_t+CONTACT_GRACE]；后者只吸收
+            消息在途抖动，不放松下面的“球必须还在场内”条件。
+          - 接触发生时球心必须仍在内场。球已出界后追着碰球（很常见的误判来源）
+            在这里被直接排除。
+        同一物理步多台机器人同时接触时，取穿透更深者（dist 越负越深）。
+        """
+        with self._contact_lock:
+            snapshot = list(self.contacts)
+        candidates = []
+        for ev in snapshot:
+            if ev["t"] < cross_t - CONTACT_LOOKBACK or ev["t"] > cross_t + CONTACT_GRACE:
+                continue
+            if abs(ev["x"]) > FIELD_HALF_LEN or abs(ev["y"]) > FIELD_HALF_WID:
+                continue
+            candidates.append(ev)
+        if not candidates:
+            return None
+        sim_max = max(ev["sim_t"] for ev in candidates)
+        latest = [ev for ev in candidates if sim_max - ev["sim_t"] <= 1e-6]
+        latest.sort(key=lambda ev: (-ev["dist"], ev["t"]), reverse=True)
+        return latest[0]["robot"]
+
+    def _last_toucher(self, when, window=TOUCH_FALLBACK_WINDOW):
+        """邻近回退：when 之前 window 秒内，距球心最近且最晚的机器人；无则 None。
+
+        只使用 when（首次越线）之前的帧：球已经出界后的追球者不再参与判定。
+        没有 /sim/ball_contact 时才会走到这里。
+        """
+        best = None  # (t, -dist, name)
         for ft, fball, frobs in self.frames:
-            if ft < now - TOUCH_WINDOW or fball is None:
+            if ft < when - window or ft > when or fball is None:
                 continue
             for nm, fp in frobs.items():
                 if fp is None:
                     continue
-                if math.hypot(fball[0] - fp[0], fball[1] - fp[1]) < TOUCH_DIST:
-                    if best is None or ft >= best[0]:
-                        best = (ft, nm)
-        return best[1] if best else None
+                d = math.hypot(fball[0] - fp[0], fball[1] - fp[1])
+                if d >= TOUCH_DIST:
+                    continue
+                key = (ft, -d)
+                if best is None or key > (best[0], best[1]):
+                    best = (ft, -d, nm)
+        return best[2] if best else None
 
     def _maybe_signal_kicker_ready(self, now):
         """发球方就位放行：判罚后监视发球方位置，任一机器人距球 <HOLD_DIST 即通知
@@ -484,14 +585,32 @@ class MatchOfficial:
             return
         if now - self.out_since < OUT_CONFIRM:
             return
+        # 判罚时刻比“首次观察到越线”晚 OUT_CONFIRM；触球必须按越线时刻回溯，
+        # 否则球飞出 2~3m 后早已找不到真正的踢球者。
+        cross_t = self.out_since
         self.out_since = None
         if abs(y) > FIELD_HALF_WID:
-            self._on_out(now, x, y, "边线")
+            self._on_out(now, x, y, "边线", cross_t)
         else:
-            self._on_out(now, x, y, "底线")
+            self._on_out(now, x, y, "底线", cross_t)
 
-    def _on_out(self, now, x, y, kind):
-        toucher = self._last_toucher(now)
+    def _on_out(self, now, x, y, kind, cross_t=None):
+        if cross_t is None:
+            cross_t = now
+
+        # 优先用 sim 的真实接触事件；没有时回退到邻近启发式；再没有才用默认值。
+        source = "default"
+        toucher = self._contact_toucher(cross_t)
+        if toucher:
+            source = "contact"
+        else:
+            toucher = self._last_toucher(cross_t)
+            if toucher:
+                source = "proximity"
+            elif not self._contact_seen:
+                self.log_event("info",
+                               "未收到 /sim/ball_contact（仿真未重建或话题未发布）→ "
+                               "本次出界回退到邻近/默认判定")
         toucher_team = self.team_of.get(toucher) if toucher else None
 
         if kind == "边线":
@@ -522,15 +641,23 @@ class MatchOfficial:
                 py = math.copysign(FIELD_HALF_WID - BALL_LINE_MARGIN, y or 1.0)
 
         side = "our" if kick_team == self.our_team else "opp"
-        who = f"{toucher}触球" if toucher else "无触球记录"
+        if source == "contact":
+            who = f"{toucher}触球(接触)"
+        elif source == "proximity":
+            who = f"{toucher}触球(邻近回退)"
+        else:
+            who = "无触球记录(默认)"
         self._apply_ball(px, py)
         self.counters["out" if secondary == STATE2_THROW_IN else
                       ("corner" if secondary == STATE2_CORNER_KICK else "goal_kick")] += 1
+        self.counters[source] += 1
         self.judge_state = "out_locked"
         self.lock_until = now + OUT_LOCK
-        self.last_judge = {"t": now, "kind": label, "msg": f"{label}→{kick_team}队发球"}
+        self.last_judge = {"t": now, "kind": label, "msg": f"{label}→{kick_team}队发球",
+                           "toucher": toucher, "source": source}
         self.log_event("out", f"{label}出界 ({x:+.2f},{y:+.2f})：{who} → "
-                              f"摆回 ({px:+.2f},{py:+.2f})，{kick_team} 队发球（secondary={secondary}）")
+                              f"摆回 ({px:+.2f},{py:+.2f})，{kick_team} 队发球"
+                              f"（secondary={secondary}, source={source}）")
         self.referee.enqueue_freekick(secondary, side, f"{label}→{kick_team}队")
         self.fk_hold = {"secondary": secondary, "side": side,
                         "ctx": f"{label}→{kick_team}队", "at": now, "ready": False}
@@ -560,7 +687,15 @@ class MatchOfficial:
 
     # ============================================================== 摆球执行 ----
     def _apply_ball(self, x, y):
-        """登记摆球目标：tick 内幂等重发 SPAWN_RESEND 次并清零球速。"""
+        """登记摆球目标：tick 内幂等重发 SPAWN_RESEND 次并清零球速。
+
+        摆球是“球被瞬移”，之前的接触事件不应影响下一轮出界归属，清空缓存；
+        sim 侧也会抑制 set_ball_pose 那次 mj_forward 的接触事件。
+        last_contact 保留给面板显示（带 age），它不参与判罚。
+        """
+        with self._contact_lock:
+            self.contacts.clear()
+        self._contacts_muted_until = time.time() + CONTACT_MUTE
         self.spawn_target = (x, y, 0.0, SPAWN_RESEND)
 
     def _service_spawn(self, now):
@@ -716,6 +851,15 @@ class MatchOfficial:
                     "hz": round(self._ball_hz, 1),
                     "inside": abs(self.ball[0]) <= FIELD_HALF_LEN and abs(self.ball[1]) <= FIELD_HALF_WID}
 
+        contact = None
+        if self.last_contact:
+            c = self.last_contact
+            contact = {"robot": c["robot"], "age": _age(c["t"]),
+                       "x": round(c["x"], 3), "y": round(c["y"], 3),
+                       "z": round(c["z"], 3), "dist": round(c["dist"], 5),
+                       "sim_time": round(c["sim_t"], 3),
+                       "inside": abs(c["x"]) <= FIELD_HALF_LEN and abs(c["y"]) <= FIELD_HALF_WID}
+
         events = list(self.events)[-100:][::]
         return {
             "now": now,
@@ -723,6 +867,9 @@ class MatchOfficial:
                      "our_team": self.our_team, "opp_team": self.opp_team,
                      "robots": self.robots},
             "ball": ball,
+            "contact": contact,
+            "contact_hz": round(self._contact_hz, 1),
+            "contact_seen": self._contact_seen,
             "judge": {"state": self.judge_state,
                       "state_name": JUDGE_STATE_NAME.get(self.judge_state, self.judge_state),
                       "lock_left": round(max(0.0, self.lock_until - now), 1),
@@ -731,8 +878,6 @@ class MatchOfficial:
             "referee": {"url": self.referee.base_url,
                         "reachable": self.referee.reachable, "detail": ref},
             "gc": gc,
-            "camera_ages": self.cams.ages() if self.cams else {},
-            "yolo": bool(getattr(self.args, "yolo", False)),
             "robots": robots,
             "events": events,
         }
@@ -750,56 +895,6 @@ class MatchOfficial:
         self.referee.stop()
         if self.httpd:
             self.httpd.shutdown()
-
-
-class CameraRelay:
-    """/<robot>/soccer/debug/detection_img 的最新 JPEG 字节（不解码）。订阅在首次请求时才建（tick 线程里建）。"""
-
-    def __init__(self, node, robots):
-        self.node = node
-        self.robots = set(robots)
-        self.cond = threading.Condition()
-        self.frames = {}        # robot -> [seq, jpeg bytes, stamp(sec), 收到时刻]
-        self.wanted = set()     # HTTP 线程登记
-        self.subs = {}          # robot -> subscription（仅 tick 线程动）
-
-    def want(self, robot):
-        """HTTP 线程：登记要订阅的机器人；False = 不在名单内。"""
-        if robot not in self.robots:
-            return False
-        self.wanted.add(robot)
-        return True
-
-    def service(self):
-        """tick 线程：为新登记的机器人建订阅（避免跨线程动 rclpy 节点）。"""
-        for robot in list(self.wanted - set(self.subs)):
-            qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
-                             history=HistoryPolicy.KEEP_LAST)
-            self.subs[robot] = self.node.create_subscription(
-                CompressedImage, f"/{robot}/soccer/debug/detection_img",
-                self._make_cb(robot), qos)
-
-    def _make_cb(self, robot):
-        def cb(msg):  # 只存字节 + 时间戳
-            h = msg.header.stamp
-            with self.cond:
-                seq = self.frames[robot][0] + 1 if robot in self.frames else 1
-                self.frames[robot] = [seq, bytes(msg.data), h.sec + h.nanosec * 1e-9, time.time()]
-                self.cond.notify_all()
-        return cb
-
-    def wait_new(self, robot, last_seq, timeout):
-        """等到有比 last_seq 新的帧（或超时）；返回 (seq, bytes) 或 None。"""
-        with self.cond:
-            self.cond.wait_for(lambda: robot in self.frames and self.frames[robot][0] != last_seq,
-                               timeout=timeout)
-            f = self.frames.get(robot)
-            return (f[0], f[1]) if f and f[0] != last_seq else None
-
-    def ages(self):
-        now = time.time()
-        with self.cond:
-            return {r: round(now - f[3], 2) for r, f in self.frames.items()}
 
 
 # ================================================================ HTTP 面板 ----
@@ -831,43 +926,8 @@ class PanelHandler(BaseHTTPRequestHandler):
                 self._send_json(self.app.snapshot())
             except Exception as exc:  # 兜底：不让单个请求打断服务
                 self._send_json({"error": str(exc)}, 500)
-        elif path.startswith("/api/camera/") and path.endswith(".mjpg"):
-            self._stream_camera(path[len("/api/camera/"):-len(".mjpg")])
         else:
             self.send_error(404, "not found")
-
-    def _client_gone(self):
-        """客户端已断开？（可读且 peek 到 EOF）"""
-        try:
-            r, _, _ = select.select([self.connection], [], [], 0)
-            return bool(r) and self.connection.recv(1, socket.MSG_PEEK) == b""
-        except (OSError, ValueError):
-            return True
-
-    def _stream_camera(self, robot):
-        """multipart/x-mixed-replace：转发最新 JPEG 字节，≤ CAMERA_FPS；客户端断开即退出。"""
-        cams = self.app.cams
-        if not cams or not cams.want(robot):
-            self.send_error(404, "unknown robot")
-            return
-        self.send_response(200)
-        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        last_seq, next_t = 0, 0.0
-        try:
-            while not self._client_gone():
-                time.sleep(max(0.0, next_t - time.time()))
-                got = cams.wait_new(robot, last_seq, 0.5)
-                if got is None:
-                    continue
-                last_seq, data = got
-                next_t = time.time() + 1.0 / CAMERA_FPS
-                self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                                 + str(len(data)).encode() + b"\r\n\r\n" + data + b"\r\n")
-                self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError, OSError):
-            pass
 
     def do_POST(self):  # noqa: N802
         if urlsplit(self.path).path != "/api/command":
@@ -887,7 +947,7 @@ class PanelHandler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):  # 轮询/静态资源不刷屏
         msg = fmt % args
-        if "/api/snapshot" in msg or "/api/camera/" in msg or "GET / " in msg or "favicon" in msg:
+        if "/api/snapshot" in msg or "GET / " in msg or "favicon" in msg:
             return
         sys.stderr.write(f"[http] {msg}\n")
 
@@ -941,14 +1001,6 @@ INDEX_HTML = """<!doctype html>
   button { background:#1f2430; color:var(--fg); border:1px solid var(--line);
            border-radius:8px; padding:5px 10px; cursor:pointer; font-size:12.5px; }
   button:hover { background:#283042; }
-  .cam-tools { display:flex; gap:6px; align-items:center; margin:-4px 0 8px; font-size:12.5px; }
-  .cam-tools button.on { background:#2a3a5c; border-color:#4b6cb7; }
-  .cam-tools select { background:#0c0e12; color:var(--fg); border:1px solid var(--line);
-                      border-radius:6px; padding:3px 6px; }
-  #camwrap { position:relative; background:#0c0e12; border-radius:8px; min-height:200px; }
-  #camimg { width:100%; display:block; border-radius:8px; }
-  #camnone { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
-             text-align:center; color:var(--dim); padding:12px; background:#0c0e12; border-radius:8px; }
   input.num { width:64px; background:#0c0e12; color:var(--fg);
               border:1px solid var(--line); border-radius:6px; padding:4px 6px; }
 </style>
@@ -962,31 +1014,29 @@ INDEX_HTML = """<!doctype html>
   <span class="badge" id="b-judge">判定 -</span>
   <span class="badge" id="b-ref">裁判机 -</span>
   <span class="badge" id="b-ball">球 -</span>
+  <span class="badge" id="b-contact">触球 -</span>
 </header>
 <main>
   <section>
     <div class="card">
       <h2>球场俯视（MuJoCo 世界系；绿=我方 红=对方；箭头=朝向）</h2>
-      <div class="cam-tools">
-        <button id="tab-field" class="on">球场 Field</button>
-        <button id="tab-cam">相机 Camera</button>
-        <select id="cam-robot" title="机器人 robot" style="display:none"></select>
-        <span id="cam-info" style="color:var(--dim)"></span>
-      </div>
-      <div id="camwrap" style="display:none">
-        <img id="camimg" alt="YOLO detections">
-        <div id="camnone"></div>
-      </div>
-      <svg id="field" viewBox="0 0 656 446">
-        <rect class="grass" x="0" y="0" width="656" height="446"></rect>
-        <rect class="line" x="33.6" y="33.6" width="588" height="378"></rect>
-        <line class="line" x1="327.6" y1="33.6" x2="327.6" y2="411.6"></line>
-        <circle class="line" cx="327.6" cy="222.6" r="58.8"></circle>
-        <circle class="dot" cx="327.6" cy="222.6" r="3"></circle>
-        <rect class="goal" x="16.8" y="168" width="16.8" height="109.2"></rect>
-        <rect class="goal" x="621.6" y="168" width="16.8" height="109.2"></rect>
-        <text class="glabel" id="lblL" x="33.6" y="24"></text>
-        <text class="glabel" id="lblR" x="621.6" y="24" text-anchor="end"></text>
+      <svg id="field" viewBox="0 0 728 476">
+        <rect class="grass" x="0" y="0" width="728" height="476"></rect>
+        <rect class="line" x="56" y="42" width="616" height="392"></rect>
+        <line class="line" x1="364" y1="42" x2="364" y2="434"></line>
+        <circle class="line" cx="364" cy="238" r="56"></circle>
+        <circle class="dot" cx="364" cy="238" r="3"></circle>
+        <!-- 罚球区 / 球门区 / 罚球点（Large 22x14） -->
+        <rect class="line" x="56" y="140" width="98" height="196"></rect>
+        <rect class="line" x="574" y="140" width="98" height="196"></rect>
+        <rect class="line" x="56" y="168" width="28" height="140"></rect>
+        <rect class="line" x="644" y="168" width="28" height="140"></rect>
+        <circle class="dot" cx="126" cy="238" r="2.2"></circle>
+        <circle class="dot" cx="602" cy="238" r="2.2"></circle>
+        <rect class="goal" x="14" y="201.6" width="42" height="72.8"></rect>
+        <rect class="goal" x="672" y="201.6" width="42" height="72.8"></rect>
+        <text class="glabel" id="lblL" x="56" y="30"></text>
+        <text class="glabel" id="lblR" x="672" y="30" text-anchor="end"></text>
         <g id="dyn"></g>
       </svg>
       <div class="btns">
@@ -1023,15 +1073,10 @@ INDEX_HTML = """<!doctype html>
   </section>
 </main>
 <script>
-const SCALE = 42, X0 = 7.8, Y0 = 5.3;
+const SCALE = 28, X0 = 13.0, Y0 = 8.5;
 const px = x => (x + X0) * SCALE;
 const py = y => (Y0 - y) * SCALE;
 let autoState = true;
-let camMode = localStorage.getItem("camMode") === "camera";
-let camRobot = localStorage.getItem("camRobot") || "";
-let camShown = "";      // 当前 <img> 对应的机器人（空 = 未连流）
-let camAges = {};
-let camYolo = false;
 
 const esc = s => String(s).replace(/[&<>"']/g,
   c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -1046,42 +1091,7 @@ async function refresh() {
   }
 }
 
-function setCam() {
-  const img = document.getElementById("camimg");
-  const want = camMode ? camRobot : "";
-  if (want !== camShown) {   // 只在选择变化时改 src；切回球场则断流
-    camShown = want;
-    if (want) img.src = "/api/camera/" + encodeURIComponent(want) + ".mjpg";
-    else img.removeAttribute("src");
-  }
-  document.getElementById("field").style.display = camMode ? "none" : "";
-  document.getElementById("camwrap").style.display = camMode ? "" : "none";
-  document.getElementById("cam-robot").style.display = camMode ? "" : "none";
-  document.getElementById("tab-field").classList.toggle("on", !camMode);
-  document.getElementById("tab-cam").classList.toggle("on", camMode);
-  const age = camAges[camRobot];
-  const live = age !== undefined && age < 2;
-  const none = document.getElementById("camnone");
-  none.style.display = (camMode && !live) ? "" : "none";
-  none.innerHTML = camYolo
-    ? "暂无检测图 no detection image yet（无头模式不出图）"
-    : "YOLO 未开启（真值模式）— start with --yolo<br>YOLO is off (ground-truth mode)";
-  document.getElementById("cam-info").textContent = camMode && live ? "（" + age + "s 前）" : "";
-}
-
 function render(s) {
-  // ---- 相机选择 ----
-  const sel = document.getElementById("cam-robot");
-  const names = s.robots.map(r => r.name);
-  if (sel.options.length !== names.length || names.some((n, i) => sel.options[i].value !== n)) {
-    sel.innerHTML = names.map(n => '<option value="' + esc(n) + '">' + esc(n) + '</option>').join("");
-  }
-  if (!names.includes(camRobot)) camRobot = names[0] || "";
-  sel.value = camRobot;
-  camAges = s.camera_ages || {};
-  camYolo = !!s.yolo;
-  setCam();
-
   // ---- 顶部徽章 ----
   const gc = s.gc;
   document.getElementById("b-gc").textContent = gc
@@ -1103,6 +1113,10 @@ function render(s) {
   document.getElementById("b-ball").textContent = s.ball
     ? "球 (" + s.ball.x + "," + s.ball.y + ") " + s.ball.hz + "Hz"
     : "球 无数据";
+  const ct = s.contact;
+  document.getElementById("b-contact").textContent = ct
+    ? "触球 " + ct.robot + " " + ct.age + "s前" + (ct.inside ? "" : "·界外")
+    : (s.contact_seen ? "触球 等待" : "触球 无数据");
 
   // ---- 门标注（our_side=A 时我方攻 -x 左门）----
   const leftIsOurs = (s.mode.our_side === "A");
@@ -1164,6 +1178,8 @@ function render(s) {
   document.getElementById("counters").textContent =
     "出界球 " + c.out + " · 角球 " + c.corner + " · 球门球 " + c.goal_kick
     + " · 进球 " + c.goal + " · 兜底 " + c.rescue + " · 手动 " + c.manual
+    + " · 触球源 接触 " + c.contact + " / 邻近 " + c.proximity
+    + " / 默认 " + c.default
     + " · 裁判机上报 " + c.referee_ok + " 成 / " + c.referee_fail + " 败";
 
   // ---- 自动开关按钮 ----
@@ -1180,16 +1196,6 @@ async function cmd(obj) {
     refresh();
   }
 }
-
-document.getElementById("tab-field").addEventListener("click", () => {
-  camMode = false; localStorage.setItem("camMode", "field"); setCam();
-});
-document.getElementById("tab-cam").addEventListener("click", () => {
-  camMode = true; localStorage.setItem("camMode", "camera"); setCam();
-});
-document.getElementById("cam-robot").addEventListener("change", e => {
-  camRobot = e.target.value; localStorage.setItem("camRobot", camRobot); setCam();
-});
 
 document.querySelectorAll("[data-cmd]").forEach(b => {
   b.addEventListener("click", () => cmd(JSON.parse(b.dataset.cmd)));
@@ -1214,15 +1220,15 @@ def main():
         description="场外裁判（边裁+摆球+面板），用法与判罚规则见文件头 docstring")
     ap.add_argument("--robots", nargs="+", default=None,
                     help="机器人名单（缺省读 active_players.env / robots.env）")
+    ap.add_argument("--team-map", nargs="+", default=None, metavar="NAME:A|B",
+                    help="机器人→队伍映射（如 robot_02:A robot_05:B）；缺省按名单对半")
     ap.add_argument("--our-side", choices=["a", "b"], default="a",
-                    help="我方对应队伍（a = A 队 robot_01~03，攻 x=-7.02 门；"
+                    help="我方对应队伍（a = A 队 robot_01~03，攻 x=-11.02 门；"
                          "须与 referee_ui --team-id 29 对齐）")
     ap.add_argument("--http-port", type=int, default=8092, help="面板端口（缺省 8092）")
     ap.add_argument("--http-host", default="0.0.0.0", help="面板绑定地址")
     ap.add_argument("--referee-url", default="http://127.0.0.1:8090",
                     help="referee_ui 地址（不可达时仅摆球，联动降级）")
-    ap.add_argument("--yolo", action="store_true",
-                    help="仿真以 YOLO 感知运行（robocup_sim up --yolo）；否则 Camera 页只显示占位提示")
     ap.add_argument("--no-auto", action="store_true",
                     help="启动时关闭自动判罚（面板仍可手动摆球/判罚）")
     ap.add_argument("--duration", type=float, default=0.0, help="运行时长秒；0 = 常驻")
@@ -1236,16 +1242,16 @@ def main():
     app.bind_ros(node)
     app.start_threads()
 
-    half = (len(app.robots) + 1) // 2
-    a_list = [n for i, n in enumerate(app.robots) if i < half]
-    b_list = [n for i, n in enumerate(app.robots) if i >= half]
+    a_list = [n for n in app.robots if app.team_of.get(n) == "A"]
+    b_list = [n for n in app.robots if app.team_of.get(n) == "B"]
     print("=" * 68, flush=True)
     print("场外裁判（边裁 + 摆球 + 比赛面板）", flush=True)
     print(f"  名单：{' '.join(app.robots)}", flush=True)
     print(f"        A 队 = {','.join(a_list) or '-'} | B 队 = {','.join(b_list) or '-'}", flush=True)
     print(f"  我方：{app.our_team} 队（--our-side {app.our_side}；须与 referee_ui --team-id 对齐）", flush=True)
     print(f"  自动判罚：{'关（--no-auto）' if args.no_auto else '开'}"
-          f"；触球近似阈值 <{TOUCH_DIST}m / {TOUCH_WINDOW}s", flush=True)
+          f"；触球优先 /sim/ball_contact，回退 <{TOUCH_DIST}m / "
+          f"{TOUCH_FALLBACK_WINDOW:g}s", flush=True)
     print(f"  面板：http://{args.http_host}:{args.http_port}/   裁判机：{args.referee_url}", flush=True)
     print("=" * 68, flush=True)
 

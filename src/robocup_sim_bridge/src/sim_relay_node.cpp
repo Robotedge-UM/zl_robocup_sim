@@ -11,7 +11,7 @@
 //   /<robot>/perception/ball                    robot_interfaces/Ball（基座系）
 //   /<robot>/perception/target_point            Point（球在基座系）
 //   /<robot>/perception/target_destination      Point（进攻球门在基座系）
-//   /<robot>/perception/target_goal_normal      Vector3（进攻方向在基座系）
+//   /<robot>/perception/target_goal_normal      Vector3（门外法线在基座系，从门内指向场内）
 //
 // 设计约束：
 //   - 只依赖 nav_all + /sim/*，不依赖旧 bridge；

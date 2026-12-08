@@ -626,13 +626,16 @@ def role_match(args, run_dir, pids, xml, host, robots, inv, roster) -> None:
     info(f"GameController receiver: {cmd}" + (f" ({overlay})" if overlay else " (built-in HL v12)"))
     spawn(pids, "game_controller", source_command(gc_setups, cmd),
           run_dir / "logs/game_controller.log", env)
-    # match manager（域 10）与 referee_ui（无 ROS）在移植完成后启用。
-    mm = ROOT / "referee_ui/app/match_manager.py"
+    mm = ROOT / "tools/match_manager.py"
     if mm.is_file():
         env10 = shell_env(xml, int((inv.get("domains") or {}).get("internal", 10)), run_dir)
-        # match_manager counts the first half of --robots as team A: team A's robots first
-        names = " ".join(r["name"] for r in sorted(robots, key=lambda r: str(r.get("team", "A")).upper()))
+        names = " ".join(r["name"] for r in robots)
+        # 显式传 roster 的 team 字段：不等人数/非 A 在前的名单时，match_manager
+        # 的“名单对半”会把队伍分错，进而把出界发球方整队判反。
+        team_map = " ".join(
+            f"{r['name']}:{str(r.get('team', 'A')).upper()}" for r in robots)
         cmd = (f"python3 {shlex.quote(str(mm))} --robots {names} "
+               f"--team-map {team_map} "
                f"--our-side {our.lower()} --referee-url http://127.0.0.1:8090")
         if getattr(args, "ball_source", "gt") == "yolo":
             cmd += " --yolo"
