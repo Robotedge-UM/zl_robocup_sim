@@ -1,0 +1,30 @@
+# Keeper (robot_01, team A) vs one striker (robot_05, team B): a loose ball in or near our box, the striker coming for it.
+# Used to compare keeper parameter setups, e.g. with/without the RL kick and different claim ranges (grid_compare.py).
+description: >-
+  Keeper (robot_01) vs one striker (robot_05): a loose ball in or near our box with the striker coming for it.
+  Compare whether the keeper leaves its arc, how long it takes to kick, and whether the striker gets there first.
+robots_needed: [robot_01, robot_05]
+defaults:
+  robot: robot_01
+  timeout: 14
+  check: {type: watch}
+  view: {lookat: [-5.0, 0.0], distance: 7.5, elevation: -60, azimuth_own: 0}
+scenarios:
+  ball-3m-out:
+    desc: "ball 2.3 m in front of the keeper, at the top of the box, striker 3.5 m behind it"
+    ball: [-4.0, 0.6]
+    robot: {x: -6.3, y: 0.2, th: 0.15}
+    others:
+      - {robot: robot_05, x: 0.6, y: -0.9, th: 0.0}
+  ball-2m-wide:
+    desc: "ball 2 m from the keeper, wide in the box, striker 3 m away"
+    ball: [-5.2, -1.6]
+    robot: {x: -6.4, y: -0.3, th: -0.8}
+    others:
+      - {robot: robot_05, x: 2.4, y: 2.6, th: 0.3}
+  ball-1m-close:
+    desc: "ball 1.1 m in front of the keeper, striker 2.5 m behind it"
+    ball: [-5.4, 0.0]
+    robot: {x: -6.5, y: 0.1, th: 0.0}
+    others:
+      - {robot: robot_05, x: 2.9, y: 0.4, th: 0.0}

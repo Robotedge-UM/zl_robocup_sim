@@ -1336,5 +1336,111 @@ class PolicyShowcaseTests(unittest.TestCase):
         self.assertIn("goal_normal_outward", src)
 
 
+class KeeperStatsTests(unittest.TestCase):
+    def setUp(self):
+        import keeper_stats
+        self.k = keeper_stats
+
+    def _trace(self):
+        rows = []
+        for i in range(1, 41):
+            dec = "hold"
+            ball = (-4.0, 0.0)
+            if 10 <= i < 15:
+                dec = "clear_chase"
+            elif 15 <= i < 17:
+                dec = "auto_visual_kick"
+            if i >= 17:
+                ball = (-1.0, 0.0)
+            rows.append(_row(i / 10, ball, [("robot_01", "home", -6.3, 0.0, dec),
+                                            ("robot_05", "away", 3.0, 0.0, "chase")],
+                             score=(0, 0)))
+        return rows
+
+    def _write(self, folder, name, rows):
+        import json
+        Path(folder, name).write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+    def test_episode_and_metrics_on_a_synthetic_trace(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            self._write(d, "t_1.trace.jsonl", self._trace())
+            r = self.k.collect(Path(d), "t", "robot_01", "robot_05")
+        self.assertEqual((r["matches"], r["goals"], r["episodes"], r["kicks"]), (1, 0, 1, 1))
+        self.assertEqual((r["cleared"], r["lost"], r["goals_while_engaged"]), (1, 0, 0))
+        self.assertAlmostEqual(r["ttk_med"], 0.5)
+        self.assertAlmostEqual(r["kick_dur_med"], 0.2)
+        self.assertAlmostEqual(r["play_min"], 4.0 / 60)
+        self.assertIn("| t | 1 |", self.k.markdown_table([r]))
+
+    def test_gaps_up_to_half_a_second_merge_episodes(self):
+        rows = self._trace()
+        for r in rows[20:25]:
+            r["robots"][0]["decision"] = "clear_adjust"   # starts 0.5 s after the first episode ends: merged
+        for r in rows[30:32]:
+            r["robots"][0]["decision"] = "clear_adjust"   # 0.6 s after that one ends: a separate episode
+        eps = self.k.find_episodes(rows, "robot_01")
+        self.assertEqual(len(eps), 2)
+
+    def test_opponent_first_and_goal_against_count(self):
+        rows = self._trace()
+        for r in rows[9:16]:
+            r["robots"][0]["decision"] = "clear_chase"
+            r["robots"][1]["x"], r["robots"][1]["y"] = r["ball"]["x"] + 0.4, 0.0   # striker at the ball
+        for r in rows[16:]:
+            r["robots"][0]["decision"] = "hold"
+            r["score"] = {"home": 0, "away": 1}                                    # goal 0.7 s after the start
+        eps = self.k.find_episodes(rows, "robot_01")
+        self.assertEqual(len(eps), 1)
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            self._write(d, "t_1.trace.jsonl", rows)
+            self._write(d, "t_20261208_101500_1.trace.jsonl", rows)      # a rerun with a timestamp tag: not pooled
+            self._write(d, "t_b_1.trace.jsonl", rows)           # another tag sharing the prefix: not pooled
+            r = self.k.collect(Path(d), "t", "robot_01", "robot_05")
+        self.assertEqual((r["matches"], r["goals"], r["kicks"], r["lost"], r["cleared"]), (1, 1, 0, 1, 0))
+        self.assertEqual((r["conceded_eps"], r["goals_while_engaged"]), (1, 1))
+
+    def test_trace_without_playing_rows_is_skipped(self):
+        import tempfile
+        rows = [dict(r, state="SET") for r in self._trace()]
+        with tempfile.TemporaryDirectory() as d:
+            self._write(d, "t_1.trace.jsonl", rows)
+            self.assertIsNone(self.k.analyse(Path(d, "t_1.trace.jsonl")))
+            self.assertIsNone(self.k.collect(Path(d), "t", "robot_01", "robot_05"))
+
+
+class GridCompareTests(unittest.TestCase):
+    def setUp(self):
+        import grid_compare
+        self.g = grid_compare
+
+    def test_panel_label_from_decisions(self):
+        lab = self.g.panel_label
+        self.assertEqual(lab("A", {"decisions": {"auto_visual_kick": 1, "clear_chase": 2}}), "A: kicked")
+        self.assertEqual(lab("A", {"decisions": {"hold": 4}}), "A: never left the arc")
+        self.assertEqual(lab("A", {}), "A: never left the arc")
+        self.assertEqual(lab("A", {"decisions": {"clear_adjust": 1}}), "A: went for it, no kick")
+
+    def test_runs_are_discovered_from_file_names(self):
+        names = ["a__s2__1.mp4", "a__s1__2.mp4", "b__s1__1.mp4", "a__s1__2.json", "x__s9__1.mp4", "a__bad.mp4"]
+        runs = self.g.discover_runs(names, ["a", "b"])
+        self.assertEqual(runs, [("s1", 1), ("s1", 2), ("s2", 1)])
+        self.assertEqual(self.g.order_runs(runs, ["s2", "s1"]), [("s2", 1), ("s1", 1), ("s1", 2)])
+
+    def test_setup_arguments(self):
+        self.assertEqual(self.g.parse_setup("kick=B. RL kick = yes"), ("kick", "B. RL kick = yes"))
+        self.assertEqual(len(self.g.parse_setups(["a=A", "b=B"])), 2)
+        for bad in (["a"], ["a=A"], ["a=A", "b=B", "c=C", "d=D", "e=E"], ["a=A", "a=B"], ["a=A", "b="]):
+            with self.assertRaises(ValueError):
+                self.g.parse_setups(bad)
+
+    def test_layouts(self):
+        self.assertEqual(self.g.grid_layout(4), (2, 2))
+        self.assertEqual(self.g.grid_layout(3), (3, 1))
+        self.assertEqual(self.g.xstack_layout(2), "0_0|w0_0")
+        self.assertEqual(self.g.xstack_layout(4), "0_0|w0_0|0_h0|w0_h0")
+
+
 if __name__ == "__main__":
     unittest.main()
