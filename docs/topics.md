@@ -43,7 +43,7 @@
 | `/<r>/perception/ball` | robot_interfaces/Ball | 基座系球 |
 | `/<r>/perception/target_point` | geometry_msgs/Point | 基座系球 |
 | `/<r>/perception/target_destination` | geometry_msgs/Point | 基座系进攻球门 |
-| `/<r>/perception/target_goal_normal` | geometry_msgs/Vector3 | 基座系进攻方向 |
+| `/<r>/perception/target_goal_normal` | geometry_msgs/Vector3 | 基座系进攻球门的门外法线（= 进攻方向取反；zl_robot 约定，t4_kicking 破门方向 = -法线；`goal_normal_outward:=false` 恢复为进攻方向） |
 | `/<r>/perception/obstacles` | geometry_msgs/PoseArray | YOLO 对手/人（相机光学系；`--ball-source yolo`） |
 | `/<r>/soccer/debug/detection_img` | sensor_msgs/CompressedImage | YOLO 标注图（jpeg q70，≤15 fps，机器人视觉节点同款绘制；`--yolo` / `--ball-source yolo`；match manager 的 Camera 页与 `tools/rerun_camera.py` 订阅） |
 

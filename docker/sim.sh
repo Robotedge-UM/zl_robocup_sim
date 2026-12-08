@@ -26,7 +26,7 @@
 # Paths and settings (override with env vars):
 #   ZL_WORKSPACES  mounted at the same path inside; brain workspaces must live under it   default: this repo's parent dir
 #   ZL_RUNTIME     extracted zl_robot release (mounted read-only at /opt/zl_robot)
-#                  default: ~/.cache/zl_robot/1.2.26/x/zl_robot-1.2.26-linux-amd64
+#                  default: ~/.cache/zl_robot/1.2.28/x/zl_robot-1.2.28-linux-amd64
 #   ZL_BRAIN_WS    default brain workspace, written to inventory.local.yaml   default: $ZL_WORKSPACES/zl_robocup_brain_demo
 #   ZL_IMAGE / ZL_CONTAINER / ZL_MEMORY   image tag, container name, memory cap
 #                  default: zl-robocup-sim:humble / zl-robocup-sim / 20g
@@ -42,7 +42,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
 WORKSPACES="${ZL_WORKSPACES:-$(dirname "$REPO")}"
-ZL_RUNTIME="${ZL_RUNTIME:-$HOME/.cache/zl_robot/1.2.26/x/zl_robot-1.2.26-linux-amd64}"
+ZL_RUNTIME="${ZL_RUNTIME:-$HOME/.cache/zl_robot/1.2.28/x/zl_robot-1.2.28-linux-amd64}"
 BRAIN_WS="${ZL_BRAIN_WS:-$WORKSPACES/zl_robocup_brain_demo}"
 IMAGE="${ZL_IMAGE:-zl-robocup-sim:humble}"
 NAME="${ZL_CONTAINER:-zl-robocup-sim}"

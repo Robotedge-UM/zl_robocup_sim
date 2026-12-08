@@ -1,0 +1,89 @@
+# Showcase of the policies that are new or updated in the zl_robot 1.2.28 runtime (tools/strategy/policy_showcase.py).
+# One robot, no brain: the tool itself places the robot (and ball), stands it up, switches to the policy through the
+# runtime's rl_manager/switch_model service, drives it for a few seconds and puts it back on the walking policy.
+# Alias = the runtime's rl_models.csv `alias` column (Chinese), alias_en its translation.
+#
+# Fields per policy:
+#   tag            NEW (registered in 1.2.28) or UPDATED (new weights / adapter in 1.2.28)
+#   robot_pose     [x, y, theta] in the world frame; the robot is team B, whose own frame is the world frame
+#                  (it attacks the +x goal at x = 7)
+#   ball           [x, y] world, or omitted: the ball is parked off to the side
+#   setup          steps that are NOT recorded (e.g. squat first); the state log starts after them
+#   steps          the recorded steps, in order. do: switch (model) | hold (secs) | cmd_vel (vx, vy, wz, secs) |
+#                  motion (action = the adapter's motion selector, secs, optional vx/vy/wz) | home (back to the walk
+#                  policy, optional secs). Any step may carry a `note`: the caption text for it (default: the command)
+#   check          what must hold afterwards for the run to count as OK (see policy_showcase.evaluate)
+runtime: 1.2.28
+description: Policies new or updated in zl_robot 1.2.28, one simple scenario each, on robot_05 (team B)
+robot: robot_05
+home_model: z01_pa_walk
+policies:
+  - name: z01_stdpw_down
+    tag: NEW
+    alias: 安全蹲下
+    alias_en: safe squat down
+    what: "standing, switch to z01_stdpw_down: it squats down to its lock pose and holds there (the policy has no way back up: z01_raise_up_waist is the way up)"
+    robot_pose: [-1.0, 0.0, 0.0]
+    steps:
+      - {do: switch, model: z01_stdpw_down}
+      - {do: hold, secs: 13, note: "no further command: the policy squats down and holds"}
+    check: {model_seen: z01_stdpw_down, model_stays: z01_stdpw_down, alt_below: 0.30}
+
+  - name: z01_raise_up_waist
+    tag: NEW
+    alias: 安全蹲起
+    alias_en: safe rise from squat
+    what: "squatted by z01_stdpw_down (not recorded), switch to z01_raise_up_waist: it should rise to standing; then back to the walk policy"
+    robot_pose: [-1.0, 0.0, 0.0]
+    setup:
+      - {do: switch, model: z01_stdpw_down}
+      - {do: hold, secs: 14}
+    steps:
+      - {do: switch, model: z01_raise_up_waist}
+      - {do: hold, secs: 9, note: "no further command: the policy should rise to standing"}
+      - {do: home, secs: 8}
+    check: {model_seen: z01_raise_up_waist, model_stays: z01_raise_up_waist, alt_above: 0.70}
+
+  - name: z01_parallel_waist_payload
+    tag: NEW
+    alias: 负载行走
+    alias_en: payload walk
+    what: "switch to z01_parallel_waist_payload, cmd_vel 0.3 m/s forward for 6 s, then a 0.4 rad/s turn for 4 s"
+    robot_pose: [-2.0, 0.0, 0.0]
+    steps:
+      - {do: switch, model: z01_parallel_waist_payload}
+      - {do: hold, secs: 2}
+      - {do: cmd_vel, vx: 0.3, secs: 6}
+      - {do: cmd_vel, wz: 0.4, secs: 4}
+      - {do: hold, secs: 1}
+      - {do: home}
+    check: {model_seen: z01_parallel_waist_payload, model_stays: z01_parallel_waist_payload, alt_above: 0.70,
+            travelled_at_least: 1.0}
+
+  - name: z01_carry_handover_walk
+    tag: UPDATED
+    alias: 托举
+    alias_en: lift / carry handover
+    what: "switch to z01_carry_handover_walk, run its motions z01_carry_1, _2, _3 (ids 0, 1, 2) through input/intent switch_motion, a little cmd_vel walking in each"
+    robot_pose: [-2.0, 0.0, 0.0]
+    steps:
+      - {do: switch, model: z01_carry_handover_walk}
+      - {do: hold, secs: 2}
+      - {do: motion, action: z01_carry_1, secs: 5, vx: 0.15}
+      - {do: motion, action: z01_carry_2, secs: 5, vx: 0.15}
+      - {do: motion, action: z01_carry_3, secs: 5, vx: 0.15}
+      - {do: home}
+    check: {model_seen: z01_carry_handover_walk, model_stays: z01_carry_handover_walk, alt_above: 0.70,
+            no_rejected_intents: true}
+
+  - name: t4_kicking
+    tag: UPDATED
+    alias: 踢球(AMP)
+    alias_en: kick (AMP)
+    what: "ball 0.6 m ahead, perception/ball and target_goal_normal = outward normal of the +x goal (-1, 0): the robot kicks towards the +x goal; the policy hands back to the walk policy itself; the match manager puts the ball back on the centre spot after the goal"
+    robot_pose: [-1.0, 0.0, 0.0]
+    ball: [-0.4, 0.0]
+    steps:
+      - {do: switch, model: t4_kicking}
+      - {do: hold, secs: 4, note: "ball 0.6 m ahead, goal normal (-1, 0): it kicks"}
+    check: {model_seen: t4_kicking, ball_moved_at_least: 1.0, ball_dx_at_least: 0.5}
