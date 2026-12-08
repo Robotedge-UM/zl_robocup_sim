@@ -1,0 +1,51 @@
+# Adjust benchmark: robot placed at the orbit distance at mirrored angles off the kick line; compare two brains
+# with before_after.py (time to handoff, ball moved before the kick).
+description: >-
+  Striker Adjust: stationary ball, robot standing at 0.50 m facing it, at an angle off the spot behind the ball
+  (on the kick line to the opponent goal). Ends at the kick handoff (auto_visual_kick) or after 20 s.
+robots_needed: [robot_05]
+defaults:
+  robot: robot_05
+  timeout: 20
+  view: {center: ball, distance: 3.0, elevation: -70}
+scenarios:
+  striker+30:
+    desc: "striker, +30 deg off the kick line, 0.50 m"
+    ball: [1.0, -2.0]
+    robot: {phi_off: 0.5236, r: 0.5}
+    check: {type: decisions, must_see: [auto_visual_kick], end_on: [kick, auto_visual_kick], min_time: 0.5}
+  striker-30:
+    desc: "striker, -30 deg off the kick line, 0.50 m"
+    ball: [1.0, -2.0]
+    robot: {phi_off: -0.5236, r: 0.5}
+    check: {type: decisions, must_see: [auto_visual_kick], end_on: [kick, auto_visual_kick], min_time: 0.5}
+  striker+60:
+    desc: "striker, +60 deg off the kick line, 0.50 m"
+    ball: [1.0, -2.0]
+    robot: {phi_off: 1.0472, r: 0.5}
+    check: {type: decisions, must_see: [auto_visual_kick], end_on: [kick, auto_visual_kick], min_time: 0.5}
+  striker-60:
+    desc: "striker, -60 deg off the kick line, 0.50 m"
+    ball: [1.0, -2.0]
+    robot: {phi_off: -1.0472, r: 0.5}
+    check: {type: decisions, must_see: [auto_visual_kick], end_on: [kick, auto_visual_kick], min_time: 0.5}
+  striker+90:
+    desc: "striker, +90 deg off the kick line, 0.50 m"
+    ball: [1.0, -2.0]
+    robot: {phi_off: 1.5708, r: 0.5}
+    check: {type: decisions, must_see: [auto_visual_kick], end_on: [kick, auto_visual_kick], min_time: 0.5}
+  striker-90:
+    desc: "striker, -90 deg off the kick line, 0.50 m"
+    ball: [1.0, -2.0]
+    robot: {phi_off: -1.5708, r: 0.5}
+    check: {type: decisions, must_see: [auto_visual_kick], end_on: [kick, auto_visual_kick], min_time: 0.5}
+  striker+140:
+    desc: "striker, +140 deg off the kick line, 0.50 m"
+    ball: [1.0, -2.0]
+    robot: {phi_off: 2.4435, r: 0.5}
+    check: {type: decisions, must_see: [auto_visual_kick], end_on: [kick, auto_visual_kick], min_time: 0.5}
+  striker-140:
+    desc: "striker, -140 deg off the kick line, 0.50 m"
+    ball: [1.0, -2.0]
+    robot: {phi_off: -2.4435, r: 0.5}
+    check: {type: decisions, must_see: [auto_visual_kick], end_on: [kick, auto_visual_kick], min_time: 0.5}
