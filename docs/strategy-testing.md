@@ -333,7 +333,11 @@ ffmpeg `drawtext`. Bad input makes `sim_replay` exit non-zero with a message.
 (`robot_05`, team B) with no brain: the tool itself commands the robot through the runtime's own interfaces. The built-in
 file `scenarios/policies_1_2_28.yaml` covers what is new or updated in runtime 1.2.28: `z01_stdpw_down` (safe squat
 down), `z01_raise_up_waist` (safe rise from squat), `z01_parallel_waist_payload` (payload walk), `z01_carry_handover_walk`
-(lift / carry handover, updated), `t4_kicking` (kick, updated adapter).
+(lift / carry handover, updated), `t4_kicking` (kick, updated adapter). A second file,
+`scenarios/policies_soccer_stunts.yaml`, shows policies that already existed: the sprint walk `t4_sprint`, the kicks
+`t4_kick`, `t4_kicking` and `z01_bigshoot`, and ten stunts (flips, jumps, long jumps); every soccer clip there lasts until
+the ball goes into a goal or leaves the pitch. Run it with `policy_showcase.py tools/strategy/scenarios/policies_soccer_stunts.yaml`;
+without `--out` its output goes to `results/<file stem>` (here `results/policies_soccer_stunts`).
 
 1. Bring up the sim and the control stack for that one robot, no brain, and stand it up:
 
@@ -360,18 +364,33 @@ the ball went towards the +x goal, no `switch_motion` was rejected), not because
 being the outward normal of the attacked goal (`goal_normal_outward`, topics.md), (-1, 0) for the +x goal, which the
 runtime's `t4_kicking` reads as `goal_dir = atan2(-n_y, -n_x)`.
 
-Then, on the host, `sim_replay` renders each log from two cameras (a wide 3/4 view and a close-up side view that shows
-the posture), ffmpeg draws the captions (policy and what it is, NEW or UPDATED, the step that is commanded, and the
+Then, on the host, `sim_replay` renders each log from the policy's cameras (by default a wide 3/4 view and a close-up
+side view that shows the posture), ffmpeg draws the captions (policy and what it is, NEW, UPDATED or EXISTING, the step
+that is commanded, and the
 `active_model` and `state` the robot reports, changing as they change), and the clips are joined with title cards and a
 summary table. Output in `--out` (default `results/policies_1_2_28`): `<policy>.mp4`, `compilation.mp4`, `summary.md`,
 and `work/` (state logs, `<policy>.json` with the robot's reports, raw renders).
 
 A scenario file is YAML: `robot`, `home_model`, `runtime`, and `policies`, each with `name` (the registered model),
-`tag` (`NEW`/`UPDATED`), `alias` (the runtime's `rl_models.csv` alias) and `alias_en` (its translation), `what`,
+`tag` (`NEW`/`UPDATED`/`EXISTING`, the last for a policy registered before the runtime version of the file),
+`alias` (the runtime's `rl_models.csv` alias) and `alias_en` (its translation), `what`,
 `robot_pose` `[x, y, theta]` in the world frame (team B's own frame), optional `ball`, optional `setup` steps, `steps`
-(`switch`, `hold`, `cmd_vel`, `motion`, `home`; a step may carry a `note` for the caption) and `check` (`model_seen`,
-`model_stays`, `alt_below`, `alt_above`, `travelled_at_least`, `ball_moved_at_least`, `ball_dx_at_least`,
-`no_rejected_intents`). Add a policy by adding an entry; the logic is unit tested in `test_strategy_tools.py`.
+(`switch`, `hold`, `cmd_vel`, `motion`, `home`, `ball_out`; a step may carry a `note` for the caption), `check`
+(`model_seen`, `model_stays`, `alt_below`, `alt_above`, `travelled_at_least`, `ball_moved_at_least`, `ball_dx_at_least`,
+`no_rejected_intents`, `ball_left_pitch`, `no_recovery`) and optional `cameras` (a list of `wide`, `side`, `ball`,
+`goal`; default `[wide, side]`). The file may have a top-level `title`, the headline of the title card and of
+`summary.md` (without it the 1.2.28 file's wording "new and updated policies" is used).
+
+`ball_out` (`secs` = the longest wait, `after` = seconds still recorded after the ball's exit, default 1.5) checks the
+ball at 50 Hz (timeline rows stay at 10 Hz) and ends when the ball crosses a goal line or a touchline of the 14 x 9 m
+pitch (`goal` when it crosses the line at |y| < 1.3, else `out`), when it came to rest after having moved more than 0.3 m
+(`stopped`), or when `secs` run out (`in play`). A jump of more than 1 m between two checks (the ball put back on the
+centre spot after a goal) counts as the ball having left at its previous position, classified from its last two real
+positions. The outcome (`ball_result`, `ball_detail`, `ball_exit`, `ball_travel`) is stored in the step's event, and the
+caption shows GOAL / OUT / stopped from the exit to the end of the clip. `ball_left_pitch: true` is OK when a `ball_out`
+step ended with `goal` or `out`; `no_recovery: true` fails when the robot reported `z01_amp_recovery` as its active model
+(it fell). The `ball` camera follows `soccer_ball` side-on, `goal` is a free camera on the +x goal.
+Add a policy by adding an entry; the logic is unit tested in `test_strategy_tools.py`.
 
 ## Match comparison with highlights
 
