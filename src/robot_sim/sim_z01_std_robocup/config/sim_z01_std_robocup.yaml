@@ -38,6 +38,7 @@
     # team A (robot_01~03) 在 y=+7.0 边线外、x∈[0,11]（+x 半场），守 +x 球门、攻 -x 球门；
     # team B (robot_04~06) 在对角，守 -x 球门、攻 +x 球门。朝向场内（沿 y 轴指向场地中心）。
     sideline_margin: 0.7                 # 出生点在边线外多远 (m)
+    sideline_y: 7.0                      # touchline |y| (large 22x14; robocup_sim up --field small sets 4.5)
     team_a_x_range: [0.5, 10.5]          # team A 沿边线的随机区间
     team_b_x_range: [-10.5, -0.5]        # team B 沿边线的随机区间
     min_teammate_distance: 1.0           # 同队两台之间的最小间距 (m)

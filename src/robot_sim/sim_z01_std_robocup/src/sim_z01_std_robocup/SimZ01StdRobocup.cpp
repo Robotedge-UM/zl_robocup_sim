@@ -259,6 +259,7 @@ void SimZ01StdRobocup::DeclareParameters() {
   camera_lookat_y_ = master_node_->declare_parameter<double>("camera_lookat_y", 0.0);
   camera_lookat_z_ = master_node_->declare_parameter<double>("camera_lookat_z", 0.5);
   sideline_margin_ = master_node_->declare_parameter<double>("sideline_margin", 0.7);
+  sideline_y_ = master_node_->declare_parameter<double>("sideline_y", 7.0);
   const auto team_a = master_node_->declare_parameter<std::vector<double>>(
       "team_a_x_range", std::vector<double>{0.5, 10.5});
   const auto team_b = master_node_->declare_parameter<std::vector<double>>(
@@ -647,7 +648,7 @@ bool SimZ01StdRobocup::LookupSceneObjects() {
 SpawnPose SimZ01StdRobocup::SampleSpawn(
     int index, const std::vector<Eigen::Vector2d>& teammates) {
   const bool team_a = robots_[index]->team() == 1;
-  const double y = (team_a ? 1.0 : -1.0) * (kSidelineY + sideline_margin_);
+  const double y = (team_a ? 1.0 : -1.0) * (sideline_y_ + sideline_margin_);
   const double* range = team_a ? team_a_x_range_ : team_b_x_range_;
   std::uniform_real_distribution<double> dist(range[0], range[1]);
 

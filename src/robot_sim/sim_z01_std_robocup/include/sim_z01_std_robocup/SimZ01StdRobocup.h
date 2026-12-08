@@ -169,8 +169,8 @@ class SimZ01StdRobocup : public MujocoSimBase {
   int track_robot_index_{0};
   std::int64_t depthcam_wait_us_{0};
   std::int64_t state_publish_period_us_{5000};
-  // 场地半宽（与 Large 场地 soccer_field_large.xml 一致）：边线 y=±7.0。
-  static constexpr double kSidelineY = 7.0;
+  // Touchline |y| of the loaded pitch (param sideline_y): 7.0 on the large 22x14 field, 4.5 on 14x9.
+  double sideline_y_{7.0};
 
   // ---- 运行时状态 ----
   bool interface_ready_{false};
