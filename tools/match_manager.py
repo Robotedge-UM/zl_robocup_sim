@@ -105,6 +105,14 @@ BALL_Z = 0.11               # 摆球高度（sim 会夹到 >=0.11）
 GOAL_KICK_X = 9.80          # 球门球摆点 |x|（门线内 1.2m）
 GOAL_KICK_HALF_Y = 2.5      # 球门球摆点 |y| 上限（球门区半宽）
 HARD_X, HARD_Y = 14.0, 10.0 # 球飞出仿真范围兜底（草地 26x18 外沿再留余量）
+
+# --field：上面是 large（22x14）的值；small = 14x9 场地（Z01_std_robocup.xml）。main() 按 --field 覆盖。
+FIELDS = {
+    "large": dict(FIELD_HALF_LEN=11.0, FIELD_HALF_WID=7.0, GOAL_MOUTH_Z=1.8, LINE_Z=2.0,
+                  GOAL_KICK_X=9.80, GOAL_KICK_HALF_Y=2.5, HARD_X=14.0, HARD_Y=10.0),
+    "small": dict(FIELD_HALF_LEN=7.0, FIELD_HALF_WID=4.5, GOAL_MOUTH_Z=1.3, LINE_Z=1.5,
+                  GOAL_KICK_X=5.80, GOAL_KICK_HALF_Y=2.0, HARD_X=10.0, HARD_Y=7.0),
+}
 BALL_STALE = 1.5            # 球位静默视为数据断流
 NAV_MAX_AGE = 0.5           # 触球判定只采信该时延内的机身位姿
 
@@ -1137,24 +1145,7 @@ INDEX_HTML = """<!doctype html>
         <img id="camimg" alt="YOLO detections">
         <div id="camnone"></div>
       </div>
-      <svg id="field" viewBox="0 0 728 476">
-        <rect class="grass" x="0" y="0" width="728" height="476"></rect>
-        <rect class="line" x="56" y="42" width="616" height="392"></rect>
-        <line class="line" x1="364" y1="42" x2="364" y2="434"></line>
-        <circle class="line" cx="364" cy="238" r="56"></circle>
-        <circle class="dot" cx="364" cy="238" r="3"></circle>
-        <!-- 罚球区 / 球门区 / 罚球点（Large 22x14） -->
-        <rect class="line" x="56" y="140" width="98" height="196"></rect>
-        <rect class="line" x="574" y="140" width="98" height="196"></rect>
-        <rect class="line" x="56" y="168" width="28" height="140"></rect>
-        <rect class="line" x="644" y="168" width="28" height="140"></rect>
-        <circle class="dot" cx="126" cy="238" r="2.2"></circle>
-        <circle class="dot" cx="602" cy="238" r="2.2"></circle>
-        <rect class="goal" x="14" y="201.6" width="42" height="72.8"></rect>
-        <rect class="goal" x="672" y="201.6" width="42" height="72.8"></rect>
-        <text class="glabel" id="lblL" x="56" y="30"></text>
-        <text class="glabel" id="lblR" x="672" y="30" text-anchor="end"></text>
-        <g id="dyn"></g>
+__FIELD_SVG__        <g id="dyn"></g>
       </svg>
       <div class="btns">
         <button id="btn-auto">自动判罚 -</button>
@@ -1190,7 +1181,7 @@ INDEX_HTML = """<!doctype html>
   </section>
 </main>
 <script>
-const SCALE = 28, X0 = 13.0, Y0 = 8.5;
+__FIELD_SCALE__
 const px = x => (x + X0) * SCALE;
 const py = y => (Y0 - y) * SCALE;
 let autoState = true;
@@ -1381,6 +1372,21 @@ refresh();
 </html>
 """
 
+FIELD_SVG = {
+    "large": '      <svg id="field" viewBox="0 0 728 476">\n        <rect class="grass" x="0" y="0" width="728" height="476"></rect>\n        <rect class="line" x="56" y="42" width="616" height="392"></rect>\n        <line class="line" x1="364" y1="42" x2="364" y2="434"></line>\n        <circle class="line" cx="364" cy="238" r="56"></circle>\n        <circle class="dot" cx="364" cy="238" r="3"></circle>\n        <!-- 罚球区 / 球门区 / 罚球点（Large 22x14） -->\n        <rect class="line" x="56" y="140" width="98" height="196"></rect>\n        <rect class="line" x="574" y="140" width="98" height="196"></rect>\n        <rect class="line" x="56" y="168" width="28" height="140"></rect>\n        <rect class="line" x="644" y="168" width="28" height="140"></rect>\n        <circle class="dot" cx="126" cy="238" r="2.2"></circle>\n        <circle class="dot" cx="602" cy="238" r="2.2"></circle>\n        <rect class="goal" x="14" y="201.6" width="42" height="72.8"></rect>\n        <rect class="goal" x="672" y="201.6" width="42" height="72.8"></rect>\n        <text class="glabel" id="lblL" x="56" y="30"></text>\n        <text class="glabel" id="lblR" x="672" y="30" text-anchor="end"></text>\n',
+    "small": '      <svg id="field" viewBox="0 0 656 446">\n        <rect class="grass" x="0" y="0" width="656" height="446"></rect>\n        <rect class="line" x="33.6" y="33.6" width="588" height="378"></rect>\n        <line class="line" x1="327.6" y1="33.6" x2="327.6" y2="411.6"></line>\n        <circle class="line" cx="327.6" cy="222.6" r="58.8"></circle>\n        <circle class="dot" cx="327.6" cy="222.6" r="3"></circle>\n        <rect class="goal" x="16.8" y="168" width="16.8" height="109.2"></rect>\n        <rect class="goal" x="621.6" y="168" width="16.8" height="109.2"></rect>\n        <text class="glabel" id="lblL" x="33.6" y="24"></text>\n        <text class="glabel" id="lblR" x="621.6" y="24" text-anchor="end"></text>\n',
+}
+FIELD_SCALE = {"large": "const SCALE = 28, X0 = 13.0, Y0 = 8.5;",
+               "small": "const SCALE = 42, X0 = 7.8, Y0 = 5.3;"}
+
+
+def use_field(name: str) -> None:
+    """Set the field geometry and the panel's field drawing for --field."""
+    global INDEX_HTML
+    globals().update(FIELDS[name])
+    INDEX_HTML = INDEX_HTML.replace("__FIELD_SVG__", FIELD_SVG[name]).replace("__FIELD_SCALE__", FIELD_SCALE[name])
+
+
 
 def main():
     ap = argparse.ArgumentParser(
@@ -1398,10 +1404,13 @@ def main():
                     help="referee_ui 地址（不可达时仅摆球，联动降级）")
     ap.add_argument("--yolo", action="store_true",
                     help="仿真以 YOLO 感知运行（robocup_sim up --yolo）；否则 Camera 页只显示占位提示")
+    ap.add_argument("--field", choices=sorted(FIELDS), default="small",
+                    help="场地：small = 14x9（缺省），large = 22x14；须与仿真模型一致（robocup_sim up --field）")
     ap.add_argument("--no-auto", action="store_true",
                     help="启动时关闭自动判罚（面板仍可手动摆球/判罚）")
     ap.add_argument("--duration", type=float, default=0.0, help="运行时长秒；0 = 常驻")
     args = ap.parse_args()
+    use_field(args.field)
     if not args.robots:
         args.robots = resolve_robots()
 
