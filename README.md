@@ -205,6 +205,12 @@ driver was upgraded without a reboot).
 
 `--ball-source yolo` 会自动为上场机器人打开相机（默认 640x360），并让中继停发 `perception/ball` / `target_point`；YOLO 节点在基座系发布同样的话题。相机→基座的位姿优先用 `/robot/head_to_base/<r>`，没有发布者时按 `/<r>/driver/joint_states` 的 `head_yaw/head_pitch` 用 Z01 头部链计算（与 zl `head_pose.py` 一致），所以 `--role sim` 也能用。同一模型的 `Opponent`/`Person` 会发布到 `/<r>/perception/obstacles`（相机光学系）。
 
+The brain's own ball input in the sim is `/soccer/ground_truth_ball/<r>` (`ground_truth.enable_ball` in
+`configs/brain/sim_profile.yaml`). With `--ball-source yolo` the relay stops publishing the true ball there and the
+YOLO node publishes the detected ball instead (field frame, from the robot's pose), and only while it sees it. So the
+brain loses the ball after its `ground_truth.ball_timeout_sec` (1 s) like a real robot, instead of always knowing
+where it is.
+
 ### Viewing detections and comparing with the robot
 
 One switch decides where perception comes from: ground truth (default) or YOLO. `--yolo` is the shorthand for

@@ -40,7 +40,7 @@ import numpy as np
 import onnxruntime as ort
 import rclpy
 import yaml
-from geometry_msgs.msg import Point, Pose, PoseArray, PoseStamped
+from geometry_msgs.msg import Point, Pose, Pose2D, PoseArray, PoseStamped
 from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from robot_interfaces.msg import Ball
@@ -211,9 +211,14 @@ class PerceptionNode(Node):
                                     reliability=ReliabilityPolicy.BEST_EFFORT)
             self.create_subscription(JointStates, states_topic, self.on_joint_states, states_qos)
 
+        self.brain_pose = None
         if not self.observe:
             self.pub_ball = self.create_publisher(Ball, f"/{self.robot}/perception/ball", 10)
             self.pub_target = self.create_publisher(Point, f"/{self.robot}/perception/target_point", 10)
+            # The brain's ball input in the sim (its ground-truth ball path; the relay stops publishing the true
+            # ball in yolo mode): the detected ball in the brain's field frame, only while YOLO sees it.
+            self.pub_brain_ball = self.create_publisher(Point, f"/soccer/ground_truth_ball/{self.robot}", 10)
+            self.create_subscription(Pose2D, f"/soccer/ground_truth_pose/{self.robot}", self.on_brain_pose, 10)
             self.pub_obs = self.create_publisher(PoseArray, f"/{self.robot}/perception/obstacles", 10)
         self.pub_debug = None
         debug_desc = "off"
@@ -230,6 +235,9 @@ class PerceptionNode(Node):
             f"mode={'observe' if self.observe else 'drive'} debug_image={debug_desc} "
             f"ball={self.ball_class} opponents={sorted(self.opp_classes)} "
             f"head={'topic:' + head_topic if head_topic else 'joint_states:' + states_topic}")
+
+    def on_brain_pose(self, msg: Pose2D):
+        self.brain_pose = (msg.x, msg.y, msg.theta)
 
     def on_head(self, msg: PoseStamped):
         q = msg.pose.orientation
@@ -333,6 +341,10 @@ class PerceptionNode(Node):
                 pt.y = float(p_base[1])
                 pt.z = float(p_base[2])
                 self.pub_target.publish(pt)
+                if self.brain_pose is not None:
+                    px, py, th = self.brain_pose
+                    c, s = math.cos(th), math.sin(th)
+                    self.pub_brain_ball.publish(Point(x=px + c * pt.x - s * pt.y, y=py + s * pt.x + c * pt.y, z=0.0))
 
         if self.publish_obstacles:
             obs = PoseArray()

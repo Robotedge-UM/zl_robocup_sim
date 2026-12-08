@@ -335,11 +335,15 @@ class SimRelayNode : public rclcpp::Node {
       e->gt_pose_pub->publish(gt_pose);
 
       if (!ball_ok) continue;
-      geometry_msgs::msg::Point gt_ball;
-      gt_ball.x = e->team_a ? -ball_.x : ball_.x;
-      gt_ball.y = e->team_a ? -ball_.y : ball_.y;
-      gt_ball.z = ball_.z;
-      e->gt_ball_pub->publish(gt_ball);
+      // yolo: the YOLO node publishes the brain's ball, and only while it detects it, so the brain
+      // never sees the true ball position and loses the ball the way a real robot does.
+      if (!yolo_) {
+        geometry_msgs::msg::Point gt_ball;
+        gt_ball.x = e->team_a ? -ball_.x : ball_.x;
+        gt_ball.y = e->team_a ? -ball_.y : ball_.y;
+        gt_ball.z = ball_.z;
+        e->gt_ball_pub->publish(gt_ball);
+      }
 
       if (!publish_perception) continue;
       const bool goal_ok = e->team_a ? goal_a_ok : goal_b_ok;
