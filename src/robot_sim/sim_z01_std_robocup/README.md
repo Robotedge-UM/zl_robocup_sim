@@ -111,6 +111,8 @@ geom（`ball_geom`）、另一侧属于某个 `robot_0X_*` body，就发布一�
   草地 26×18m），球门在 x=±11.02、宽 2.6m、高 1.8m、深 1.5m；旧 14×9 模型
   `Z01_std_robocup.xml` 保留作参考。运行时出生点/相机/判罚/brain 参数已按 Large
   调整，切回旧场地需一并同步这些配置。
+- In this fork `robocup_sim up` loads the 14 x 9 model by default and sets these together (`--field small/large`);
+  the spawn touchline is the parameter `sideline_y` (7.0 large, 4.5 small).
 - **team A = robot_01~03**：y = +7.0 边线外 `sideline_margin`(默认 0.7m)、x∈[0.5, 10.5]，
   朝向场内（yaw = -90°）；守 +x 球门、攻 -x 球门。
 - **team B = robot_04~06**：对角（y = -7.7、x∈[-10.5, -0.5]、yaw = +90°）；守 -x、攻 +x。

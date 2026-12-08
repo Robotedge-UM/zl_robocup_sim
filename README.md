@@ -140,6 +140,7 @@ cd robocup_sim
 | `--profile local/unicast` | DDS 模式；默认取 `inventory.yaml` 的 `dds.mode` |
 | `--robots "robot_01 ..."` | 覆盖 `roster.yaml` 的 `enabled` 名单 |
 | `--headless` | 关闭 MuJoCo 窗口 |
+| `--field small/large` | The pitch. `small` (default) = 14 x 9 m, goals at x = ±7.02 (`Z01_std_robocup.xml`); `large` = 22 x 14 m, goals at x = ±11.02 (`Z01_std_robocup_large.xml`). One switch sets the sim model and spawn points, the brains' field preset (`adult_size` / `rcap_large`) and the match manager's line judging. The strategy tools under `tools/strategy/` assume the small pitch. |
 | `--no-layout` | Don't arrange the viewer and the referee panels (`tools/viewer_layout.py`: viewer top-left, match manager under it, referee panel on the right; panels open as Chrome/Chromium app windows; X11/XWayland). Re-run `python3 tools/viewer_layout.py` to re-arrange; if the sim runs in a container with no browser, run it on the host to open the panels. |
 | `--cameras robot_01,robot_02` | 按台开启深度相机（只影响渲染出的 `sim.yaml`） |
 | `--camera-size WxH` | 相机分辨率（默认 MJCF 的 64x36），如 `640x360` |
