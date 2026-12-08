@@ -6,6 +6,7 @@
   docker/sim.sh sim standup
   python3 tools/strategy/policy_showcase.py                          # all policies of scenarios/policies_1_2_28.yaml
   python3 tools/strategy/policy_showcase.py --only z01_stdpw_down,t4_kicking --out results/policies_1_2_28
+  python3 tools/strategy/policy_showcase.py tools/strategy/scenarios/policies_soccer_stunts.yaml   # sprint, kicks, stunts
 
 Runs on the HOST (docker, ffmpeg). There is no brain: this tool commands the robot itself, through the runtime's own
 interfaces (docs/strategy-testing.md, "Showcasing runtime policies"). For each policy of the scenario file it
@@ -17,11 +18,12 @@ interfaces (docs/strategy-testing.md, "Showcasing runtime policies"). For each p
   3. stops the log, checks the `check` of the scenario against what the robot reported, puts the robot back on the
      walk policy.
 
-Then, on the host, `sim_replay` renders each log from two cameras (a wide 3/4 view and a close-up side view that shows
-the posture), ffmpeg draws the captions (policy, what it is, NEW/UPDATED, what is commanded, and the model and state
-the robot reports), and the clips are joined with title cards and a summary card.
+Then, on the host, `sim_replay` renders each log from the policy's cameras (default: a wide 3/4 view and a close-up side
+view that shows the posture; also a ball-follow and a goal view), ffmpeg draws the captions (policy, what it is,
+NEW/UPDATED/EXISTING, what is commanded, the model and state the robot reports, and for a `ball_out` step the outcome),
+and the clips are joined with title cards and a summary card.
 
-Output (--out, default results/policies_1_2_28): <policy>.mp4 per policy, compilation.mp4, summary.md, and work/
+Output (--out, default results/policies_1_2_28 for the default file, else results/<file stem>): <policy>.mp4 per policy, compilation.mp4, summary.md, and work/
 (state logs, raw renders, <policy>.json with the robot's reports). The folder must be under this repo.
 
 --drive is the part that runs inside the container (ROS); --render-only redoes the videos from an earlier run's work/.
@@ -49,16 +51,28 @@ import side_by_side as sbs  # noqa: E402
 
 DEFAULT_FILE = HERE / "scenarios" / "policies_1_2_28.yaml"
 DEFAULT_OUT = ROOT / "results" / "policies_1_2_28"
-TAGS = ("NEW", "UPDATED")
+TAGS = ("NEW", "UPDATED", "EXISTING")   # EXISTING: registered before the runtime version of the file
+ANGLE_NAMES = ("wide", "side", "ball", "goal")
+DEFAULT_CAMERAS = ("wide", "side")
 STEP_KEYS = {
     "switch": {"model", "note"}, "hold": {"secs", "note"}, "cmd_vel": {"secs", "vx", "vy", "wz", "note"},
     "home": {"secs", "note"}, "motion": {"action", "secs", "vx", "vy", "wz", "note"},
+    "ball_out": {"secs", "after", "note"},   # secs = the longest wait, after = seconds recorded after the ball's exit
 }
 HOME_SECS = 3.0   # default length of a `home` step: the walk policy takes over, the robot stands
 CHECK_KEYS = {"model_seen", "model_stays", "alt_below", "alt_above", "travelled_at_least", "ball_moved_at_least",
-              "ball_dx_at_least", "no_rejected_intents"}
+              "ball_dx_at_least", "no_rejected_intents", "ball_left_pitch", "no_recovery"}
 PARK_BALL = (5.0, 3.5)   # where the ball waits when a scenario has none: off to the side, out of every camera
 SAMPLE_HZ = 10.0
+# the pitch in the world frame (recorder.py FIELD_ADULTSIZE: 14 x 9 m, goal width 2.6 m)
+PITCH_HALF_LENGTH = 7.0   # goal lines at x = +-7.0
+PITCH_HALF_WIDTH = 4.5    # touchlines at y = +-4.5
+GOAL_HALF_WIDTH = 1.3     # goal mouth |y| < 1.3
+BALL_CHECK_S = 0.02       # ball_out looks at the ball at 50 Hz (the timeline rows stay at 10 Hz)
+BALL_JUMP = 1.0           # m between two checks: the ball was teleported (e.g. back to the centre spot after a goal)
+BALL_MOVED = 0.3          # m from the start before "came to rest" counts
+BALL_REST_DIST, BALL_REST_S = 0.05, 1.5   # at rest: moved less than this over the last this many seconds
+BALL_AFTER_S = 1.5        # default seconds recorded after the ball's exit
 VERIFIED_ALT = 0.75      # m: standing on the walk policy (IMU altitude at rest is about 0.84)
 CLIP_PAD = 0.4           # s of the state log left out at both ends of a render (the log starts/stops asynchronously)
 RL_ACTIVE = "rl_active"
@@ -102,7 +116,7 @@ def parse_steps(steps, where: str) -> list[dict]:
             st["note"] = s["note"].strip()
         if s["do"] == "home":
             s = dict(s, secs=s.get("secs", HOME_SECS))
-        if s["do"] in ("hold", "cmd_vel", "motion", "home"):
+        if s["do"] in ("hold", "cmd_vel", "motion", "home", "ball_out"):
             if "secs" not in s:
                 raise ShowcaseError(f"{w}: {s['do']} needs secs")
             st["secs"] = _num(s["secs"], f"{w}.secs")
@@ -111,6 +125,10 @@ def parse_steps(steps, where: str) -> list[dict]:
         if s["do"] in ("cmd_vel", "motion"):
             for k in ("vx", "vy", "wz"):
                 st[k] = _num(s.get(k, 0.0), f"{w}.{k}")
+        if s["do"] == "ball_out":
+            st["after"] = _num(s.get("after", BALL_AFTER_S), f"{w}.after")
+            if not 0 <= st["after"] <= 30:
+                raise ShowcaseError(f"{w}.after: want 0 <= after <= 30")
         out.append(st)
     return out
 
@@ -149,6 +167,10 @@ def parse_policy(p, i: int) -> dict:
     if not isinstance(chk, dict) or set(chk) - CHECK_KEYS:
         raise ShowcaseError(f"{where}.check: keys must be among {', '.join(sorted(CHECK_KEYS))}")
     out["check"] = dict(chk)
+    cams = p.get("cameras", list(DEFAULT_CAMERAS))
+    if not isinstance(cams, list) or not cams or any(c not in ANGLE_NAMES for c in cams) or len(set(cams)) != len(cams):
+        raise ShowcaseError(f"{where}.cameras: want a list of distinct angles among {', '.join(ANGLE_NAMES)}")
+    out["cameras"] = list(cams)
     return out
 
 
@@ -165,7 +187,8 @@ def parse_doc(doc) -> dict:
     names = [p["name"] for p in pols]
     if len(set(names)) != len(names):
         raise ShowcaseError("duplicate policy names")
-    return {"description": str(doc.get("description", "")).strip(), "runtime": str(doc.get("runtime", "")).strip(), "robot": robot, "home_model": home,
+    return {"title": str(doc.get("title", "")).strip(), "description": str(doc.get("description", "")).strip(),
+            "runtime": str(doc.get("runtime", "")).strip(), "robot": robot, "home_model": home,
             "policies": pols}
 
 
@@ -207,6 +230,8 @@ def step_text(step: dict) -> str:
         return "switch_model back to the walk policy"
     if d == "hold":
         return f"hold, no command ({step['secs']:g} s)"
+    if d == "ball_out":
+        return f"watch the ball until it goes in or out (max {step['secs']:g} s)"
     vel = ", ".join(f"{n} {step[k]:g}" for n, k in (("vx", "vx"), ("vy", "vy"), ("wz", "wz")) if step.get(k))
     if d == "cmd_vel":
         return f"cmd_vel {vel or 'zero'} ({step['secs']:g} s)"
@@ -223,6 +248,19 @@ def title_text(policy: dict) -> str:
 
 def subtitle_text(policy: dict) -> str:
     return policy["alias_en"]
+
+
+BALL_RESULT_TEXT = {"goal": "GOAL", "out": "OUT", "stopped": "stopped"}   # the caption once the exit is known
+
+
+def headline(doc: dict, runtime: str) -> str:
+    """Title of the title card / summary.md: the scenario file's `title`; without one the wording of the 1.2.28 file
+    (new and updated policies), or a neutral one when the file has no NEW / UPDATED policy."""
+    if doc.get("title"):
+        return doc["title"]
+    if any(p["tag"] != "EXISTING" for p in doc["policies"]):
+        return f"zl_robot {runtime}: new and updated policies"
+    return f"zl_robot {runtime}: runtime policies"
 
 
 def status_text(model: str, state: str) -> str:
@@ -243,6 +281,82 @@ def segments(rows: list[tuple[float, str]], end: float) -> list[tuple[float, flo
 
 def fmt_yaml_num(v) -> str:
     return f"{v:g}"
+
+
+# ---- the ball leaving the pitch (pure) ------------------------------------------------------------------------------
+def classify_ball_exit(prev, cur) -> dict | None:
+    """The ball went from prev to cur (world x, y). None while cur is on the pitch; else {result: goal | out, detail,
+    exit: [x, y] (where the line was crossed, interpolated), side: +x / -x for a goal}."""
+    if abs(cur[0]) <= PITCH_HALF_LENGTH and abs(cur[1]) <= PITCH_HALF_WIDTH:
+        return None
+    dx, dy = cur[0] - prev[0], cur[1] - prev[1]
+    # fraction of the segment at which each line is crossed (inf: not crossed); the first one is the exit
+    ux = uy = math.inf
+    if abs(cur[0]) > PITCH_HALF_LENGTH and dx:
+        ux = (math.copysign(PITCH_HALF_LENGTH, cur[0]) - prev[0]) / dx
+    if abs(cur[1]) > PITCH_HALF_WIDTH and dy:
+        uy = (math.copysign(PITCH_HALF_WIDTH, cur[1]) - prev[1]) / dy
+    u = min(max(min(ux, uy), 0.0), 1.0) if min(ux, uy) < math.inf else 1.0
+    x, y = prev[0] + u * dx, prev[1] + u * dy
+    if ux <= uy and abs(cur[0]) > PITCH_HALF_LENGTH:
+        side = "+x" if cur[0] > 0 else "-x"
+        if abs(y) < GOAL_HALF_WIDTH:
+            return {"result": "goal", "detail": f"goal ({side} goal, y = {y:.2f})", "exit": [x, y], "side": side}
+        return {"result": "out", "detail": f"out over the goal line at y = {y:.1f}", "exit": [x, y]}
+    return {"result": "out", "detail": f"out over the touchline at x = {x:.1f}", "exit": [x, y]}
+
+
+def ball_at_rest(hist: list, window: float = BALL_REST_S, eps: float = BALL_REST_DIST) -> bool:
+    """hist: [(t, (x, y))], time ordered. True when the history covers `window` seconds and the ball stayed within
+    `eps` of its latest position during the last `window` seconds."""
+    if not hist or hist[0][0] > hist[-1][0] - window:
+        return False
+    t, pos = hist[-1]
+    return all(math.hypot(p[0] - pos[0], p[1] - pos[1]) < eps for tt, p in hist if tt >= t - window)
+
+
+class BallWatch:
+    """Feeds on ball positions (~50 Hz) and says when the ball is gone: update(t, pos) -> the result dict
+    {result: goal | out | stopped, detail, exit, travel} once, else None."""
+
+    def __init__(self, start, t0: float = 0.0):
+        self.start = (float(start[0]), float(start[1]))
+        self.hist = [(t0, self.start)]
+        self.moved = False
+
+    def travel(self, pos) -> float:
+        return math.hypot(pos[0] - self.start[0], pos[1] - self.start[1])
+
+    def update(self, t: float, pos) -> dict | None:
+        pos = (float(pos[0]), float(pos[1]))
+        prev = self.hist[-1][1]
+        if math.hypot(pos[0] - prev[0], pos[1] - prev[1]) > BALL_JUMP:
+            # teleported (back to the centre spot after a goal?): it left at the previous position; classify from the
+            # last two real positions, the crossing extrapolated along their direction
+            before = self.hist[-2][1] if len(self.hist) > 1 else prev
+            d = (prev[0] - before[0], prev[1] - before[1])
+            n = math.hypot(*d)
+            if n < 1e-6:
+                res = {"result": "out", "detail": f"out (the ball vanished at ({prev[0]:.1f}, {prev[1]:.1f}))",
+                       "exit": list(prev)}
+            else:
+                far = 2.0 * (2 * PITCH_HALF_LENGTH + 2 * PITCH_HALF_WIDTH) / n   # far enough to be outside
+                res = classify_ball_exit(prev, (prev[0] + far * d[0], prev[1] + far * d[1]))
+        else:
+            res = classify_ball_exit(prev, pos)
+            if res is None:
+                self.hist.append((t, pos))
+                self.moved = self.moved or self.travel(pos) > BALL_MOVED
+                if self.moved and ball_at_rest(self.hist):
+                    res = {"result": "stopped", "detail": f"stopped at ({pos[0]:.1f}, {pos[1]:.1f})", "exit": list(pos)}
+        if res is not None:
+            res["travel"] = self.travel(res["exit"])
+        return res
+
+    def in_play(self, secs: float) -> dict:
+        last = self.hist[-1][1]
+        return {"result": "in play", "detail": f"still in play after {secs:g} s", "exit": list(last),
+                "travel": self.travel(last)}
 
 
 # ---- checks (pure) --------------------------------------------------------------------------------------------------
@@ -304,6 +418,21 @@ def evaluate(check: dict, tl: list[dict], steps_ev: list[dict]) -> list[dict]:
         rej = sum(e.get("rejected", 0) for e in steps_ev)
         acc = [e for e in steps_ev if e["do"] == "motion"]
         add("no_rejected_intents", rej == 0, f"{len(acc)} switch_motion intents sent, {rej} rejected_intent messages")
+    if check.get("ball_left_pitch"):
+        outs = [e for e in steps_ev if e["do"] == "ball_out" and e.get("ball_result")]
+        won = [e for e in outs if e["ball_result"] in ("goal", "out")]
+        if not outs:
+            add("ball_left_pitch", False, "no ball_out step ran")
+        elif won:
+            add("ball_left_pitch", True, won[0]["ball_detail"])
+        else:
+            e = outs[-1]
+            where = f" (ball at ({e['ball_exit'][0]:.1f}, {e['ball_exit'][1]:.1f}))" if e["ball_result"] == "in play" else ""
+            add("ball_left_pitch", False, f"the ball did not leave the pitch: {e['ball_detail']}{where}")
+    if check.get("no_recovery"):
+        fell = next((r for r in tl if r.get("model") == RECOVERY), None)
+        add("no_recovery", fell is None, f"fell: recovery policy took over at t = {fell['t']:.1f} s" if fell
+            else "landed, no fall recovery")
     for e in steps_ev:
         if e["do"] in ("switch", "home") and e.get("ok") is False:
             add("switch_accepted", False, f"switch_model {e.get('model')} refused: {e.get('msg')}")
@@ -342,10 +471,16 @@ def card_table_lines(results: list[dict]) -> list[tuple[str, int, str]]:
     return lines
 
 
-def title_card_lines(policies: list[dict], runtime: str) -> list[tuple[str, int, str]]:
-    lines = [(f"zl_robot {runtime}: new and updated policies", 46, "white"),
+TAG_COLOURS = {"NEW": "0x7ee787", "UPDATED": "0xffd866", "EXISTING": "0xb9a7ff"}
+
+
+def title_card_lines(policies: list[dict], runtime: str, title: str | None = None) -> list[tuple[str, int, str]]:
+    """title: the scenario file's headline (see headline())."""
+    title = title or headline({"policies": policies}, runtime)
+    lines = [(title, 46, "white"),
              ("one robot in the sim, one simple scenario each", 28, "0x9fd3ff"), ("", 20, "white")]
-    for tag, colour in (("NEW", "0x7ee787"), ("UPDATED", "0xffd866")):
+    for tag in TAGS:
+        colour = TAG_COLOURS[tag]
         mine = [p for p in policies if p["tag"] == tag]
         if mine:
             lines.append((f"{tag}", 32, colour))
@@ -354,14 +489,14 @@ def title_card_lines(policies: list[dict], runtime: str) -> list[tuple[str, int,
 
 
 def intro_card_lines(policy: dict) -> list[tuple[str, int, str]]:
-    colour = "0x7ee787" if policy["tag"] == "NEW" else "0xffd866"
+    colour = TAG_COLOURS[policy["tag"]]
     lines = [(policy["name"], 50, "white"), (policy["tag"], 36, colour), (policy["alias_en"], 32, "0x9fd3ff"), ("", 20, "white")]
     lines += [(ln, 26, "white") for ln in textwrap.wrap(policy["what"], 72)]
     return lines
 
 
 def summary_md(results: list[dict], doc: dict, runtime: str) -> str:
-    out = [f"# zl_robot {runtime}: new and updated policies on one robot", "",
+    out = [f"# {doc['title']}" if doc.get("title") else f"# {headline(doc, runtime)} on one robot", "",
            f"Robot {doc['robot']} (team B), no brain; the showcase tool places it, stands it up on `{doc['home_model']}`, "
            "switches the policy through `rl_manager/switch_model` and commands it for a few seconds. "
            "\"Ran OK\" is judged on what the robot itself reported (rl_manager/status active_model, state, IMU altitude) "
@@ -543,6 +678,43 @@ def types_ns(**kw):
     return types.SimpleNamespace(**kw)
 
 
+def watch_ball(rig: Rig, s: dict, e: dict, record: bool, t_ref: float, i: int, tl: list[dict]) -> None:
+    """The `ball_out` step: look at the ball at 50 Hz until it goes into a goal / out / comes to rest, or `secs` run out,
+    then keep recording for `after` seconds; timeline rows stay at 10 Hz. The outcome goes into the event `e`."""
+    rig.spin(BALL_CHECK_S)
+    watch = BallWatch(rig.st["ball"] or PARK_BALL, time.monotonic())
+    t_end = time.monotonic() + s["secs"]
+    next_row = time.monotonic()
+    res = None
+    last = rig.st["ball"]
+    stop = None   # monotonic time at which the step ends once the exit is known
+    while True:
+        now = time.monotonic()
+        if (res is None and now >= t_end) or (stop is not None and now >= stop):
+            break
+        rig.spin(BALL_CHECK_S)
+        now = time.monotonic()
+        b = rig.st["ball"]
+        if b and last and "ball_reset_wall" not in e and math.hypot(b[0] - last[0], b[1] - last[1]) > BALL_JUMP:
+            e["ball_reset_wall"] = time.time()   # teleported (centre spot after a goal): the clip ends before this
+        last = b or last
+        if res is None and rig.st["ball"]:
+            res = watch.update(now, rig.st["ball"])
+            if res:
+                stop = now + s["after"]
+                e["ball_exit_wall"] = time.time()
+        if record and now >= next_row:
+            row = rig.sample()
+            row.update(t=row["wall"] - t_ref, step=i, home=False)
+            tl.append(row)
+            next_row += 1.0 / SAMPLE_HZ
+    res = res or watch.in_play(s["secs"])
+    e.update(ball_result=res["result"], ball_detail=res["detail"], ball_exit=[round(v, 3) for v in res["exit"]],
+             ball_travel=round(res["travel"], 3))
+    if "side" in res:
+        e["ball_side"] = res["side"]
+
+
 def run_steps(rig: Rig, steps: list[dict], home: str, record: bool, t_ref: float, tl: list[dict], ev: list[dict]) -> None:
     """Run steps; when `record`, sample the robot's reports at 10 Hz into tl (t = seconds since t_ref) and log the steps."""
     for i, s in enumerate(steps):
@@ -557,6 +729,13 @@ def run_steps(rig: Rig, steps: list[dict], home: str, record: bool, t_ref: float
             secs = secs if d == "home" else 0.5   # let the switch show in the reports
         elif d == "motion":
             rig.send_intent("motion", "switch_motion", s["action"])
+        if d == "ball_out":
+            watch_ball(rig, s, e, record, t_ref, i, tl)
+            e["wall1"] = time.time()
+            e["rejected"] = rig.rejected - rej0
+            if record:
+                ev.append(e)
+            continue
         t_end = time.monotonic() + secs
         k = 0
         while time.monotonic() < t_end or k == 0:
@@ -653,21 +832,31 @@ def drive(doc: dict, pols: list[dict], out: Path) -> int:
 
 
 # ---- rendering (host) -----------------------------------------------------------------------------------------------
-CAMERAS = (
-    ("wide 3/4 view", {"type": "track", "body": None, "distance": 5.0, "azimuth": 135.0, "elevation": -22.0}),
-    ("close-up, side view", {"type": "track", "body": None, "distance": 2.6, "azimuth": 90.0, "elevation": -4.0}),
-)
+# angle name -> (caption label, sim_replay camera); body None = the robot, filled in by camera_shots
+ANGLES = {
+    "wide": ("wide 3/4 view", {"type": "track", "body": None, "distance": 5.0, "azimuth": 135.0, "elevation": -22.0}),
+    "side": ("close-up, side view", {"type": "track", "body": None, "distance": 2.6, "azimuth": 90.0, "elevation": -4.0}),
+    # follows the ball, side-on, so the flight into the goal / out shows
+    "ball": ("ball follow, side-on", {"type": "track", "body": "soccer_ball", "distance": 6.0, "azimuth": 90.0,
+                                      "elevation": -20.0}),
+    # MuJoCo azimuth = the direction the camera looks: 180 looks along -x from x = 5 + 6.5, i.e. from behind the +x goal
+    "goal": ("view of the +x goal", {"type": "free", "lookat": [5.0, 0.0, 0.3], "distance": 6.5, "azimuth": 180.0,
+                                     "elevation": -18.0}),
+}
 
 
-def camera_shots(robot: str, t0: float, t1: float) -> list[dict]:
+def camera_shots(robot: str, t0: float, t1: float, cameras=DEFAULT_CAMERAS) -> list[dict]:
     shots = []
-    for _, cam in CAMERAS:
-        shots.append({"t0": round(t0, 3), "t1": round(t1, 3), "speed": 1.0, "camera": dict(cam, body=robot)})
+    for name in cameras:
+        cam = dict(ANGLES[name][1])
+        if cam.get("body", "") is None:
+            cam["body"] = robot
+        shots.append({"t0": round(t0, 3), "t1": round(t1, 3), "speed": 1.0, "camera": cam})
     return shots
 
 
 def caption_clip(src: Path, start: float, dur: float, out: Path, pol: dict, angle: str, status_segs, step_segs,
-                 tmp: Path) -> None:
+                 tmp: Path, result_segs=(), freeze: float = 0.0) -> None:
     """Cut [start, start+dur) of src and draw the captions: title and what it is (top), the commanded step and the
     status the robot reports (bottom, changing with the run), the camera name."""
     f = f"fontfile='{sbs.esc_path(hl.FONT)}':" if hl.FONT else ""
@@ -685,12 +874,80 @@ def caption_clip(src: Path, start: float, dur: float, out: Path, pol: dict, angl
         parts.append(f"drawtext={f}textfile='{txt(f'stat{j}', text)}':x=(w-text_w)/2:y=h-text_h-14:fontsize=26:"
                      f"fontcolor=0xffe28a:box=1:boxcolor=black@0.6:boxborderw=8:expansion=none:"
                      f"enable='gte(t,{a:.3f})*lt(t,{b:.3f})'")
+    for j, (a, b, text) in enumerate(result_segs):   # a ball_out step's outcome, from the ball's exit to the end
+        parts.append(f"drawtext={f}textfile='{txt(f'res{j}', text)}':x=(w-text_w)/2:y=h*0.22:fontsize=72:"
+                     f"fontcolor=0xffd866:box=1:boxcolor=black@0.6:boxborderw=12:expansion=none:"
+                     f"enable='gte(t,{a:.3f})*lt(t,{b:.3f})'")
+    if freeze > 0:   # hold the last frame (the captions' enable times already count the held seconds)
+        parts.insert(0, f"tpad=stop_mode=clone:stop_duration={freeze:.3f}")
     hl.ffmpeg("-ss", f"{start:.4f}", "-t", f"{dur:.4f}", "-i", str(src), "-vf", ",".join(parts), *hl.ENC, str(out))
 
 
-def clip_segments(pol: dict, res: dict, sl, t_clip0: float, dur: float):
+def clip_end_time(dur: float, exit_t, after: float, reset_t) -> float:
+    """Length of a clip (clip seconds) whose policy ran a ball_out step: the normal length `dur`, cut at the ball's exit
+    + `after`, and 0.1 s before the ball is teleported back (reset_t); None = unknown / did not happen. Never below
+    1 s (or dur if shorter)."""
+    end = dur
+    if exit_t is not None:
+        end = min(end, exit_t + after)
+    if reset_t is not None:
+        end = min(end, reset_t - 0.1)
+    return max(end, min(1.0, dur))
+
+
+FREEZE_MIN = 1.5   # s: least length of the frozen last frame when the ball's reset cuts the clip short
+
+
+def freeze_plan(dur: float, exit_t, after: float, reset_t) -> tuple[float, float, float | None]:
+    """(length of the rendered part, seconds of frozen last frame, clip time at which the result caption starts).
+    When the reset cuts the clip before exit + after (the sim puts the ball back right as it crosses the line) the last
+    frame is held so the clip still lasts until exit + after, at least FREEZE_MIN s, and the result caption starts no
+    later than 0.1 s before the end of the rendered part, so it is visible on the frozen frame."""
+    end = clip_end_time(dur, exit_t, after, reset_t)
+    if exit_t is None:
+        return end, 0.0, None
+    cut_by_reset = reset_t is not None and reset_t - 0.1 < min(dur, exit_t + after)
+    freeze = max(exit_t + after - end, FREEZE_MIN) if cut_by_reset else 0.0
+    return end, freeze, max(0.0, min(exit_t, end - 0.1)) if cut_by_reset else max(0.0, exit_t)
+
+
+def ball_reset_wall(ev: dict, timeline: list[dict]):
+    """When the ball was put back after leaving: the event's ball_reset_wall; for older runs without it the first 10 Hz
+    row after the exit whose ball is more than BALL_JUMP from the previous row's."""
+    if ev.get("ball_reset_wall"):
+        return ev["ball_reset_wall"]
+    if not ev.get("ball_exit_wall"):
+        return None
+    prev = None
+    for r in timeline:
+        b = r.get("ball")
+        if b and prev and r["wall"] > ev["ball_exit_wall"] and math.hypot(b[0] - prev[0], b[1] - prev[1]) > BALL_JUMP:
+            return r["wall"]
+        prev = b or prev
+    return None
+
+
+def ball_clip_plan(pol: dict, res: dict, sl, t0: float, t1: float) -> tuple[float, float, float | None]:
+    """(sim time at which the rendered part of the clip ends, seconds of frozen last frame, clip time of the result
+    caption or None) for a clip with a finished ball_out step; (t1, 0, None) for any other policy."""
+    for e in res.get("steps", []):
+        if e["do"] == "ball_out" and e.get("ball_exit_wall") and e.get("ball_result") in BALL_RESULT_TEXT:
+            rw = ball_reset_wall(e, res["timeline"])
+            end, freeze, rt = freeze_plan(t1 - t0, sl.sim_of_wall(e["ball_exit_wall"]) - t0, pol["steps"][e["i"]]["after"],
+                                          sl.sim_of_wall(rw) - t0 if rw else None)
+            return t0 + end, freeze, rt
+    return t1, 0.0, None
+
+
+def ball_clip_end(pol: dict, res: dict, sl, t0: float, t1: float) -> float:
+    """Sim time at which the rendered part of a clip with a finished ball_out step ends (t1 for any other policy)."""
+    return ball_clip_plan(pol, res, sl, t0, t1)[0]
+
+
+def clip_segments(pol: dict, res: dict, sl, t_clip0: float, dur: float, freeze: float = 0.0, result_t=None):
     """Status / step stretches in clip time, from the 10 Hz timeline: the robot's wall stamps -> sim time through the
-    state log -> seconds from the start of the rendered window (sim time t_clip0)."""
+    state log -> seconds from the start of the rendered window (sim time t_clip0). freeze: seconds of frozen last frame
+    after `dur` (the last status / step stays); result_t: clip time at which the result caption starts."""
     def clip_t(wall: float) -> float:
         return sl.sim_of_wall(wall) - t_clip0
     stat = [(max(0.0, clip_t(r["wall"])), status_text(r["model"], r["state"])) for r in res["timeline"]]
@@ -699,7 +956,13 @@ def clip_segments(pol: dict, res: dict, sl, t_clip0: float, dur: float):
     steps = [(t, v) for t, v in steps if t < dur]
     if stat and stat[0][0] > 0:
         stat.insert(0, (0.0, stat[0][1]))
-    return segments(stat, dur), segments(steps, dur)
+    # the ball_out outcome (GOAL / OUT / stopped) from the exit to the end of the clip
+    result = [(max(0.0, clip_t(e["ball_exit_wall"])), BALL_RESULT_TEXT[e["ball_result"]]) for e in res["steps"]
+              if e.get("ball_exit_wall") and e.get("ball_result") in BALL_RESULT_TEXT]
+    total = dur + freeze
+    result = [(t, v) for t, v in result if t < total][-1:]
+    return segments(stat, total), segments(steps, total), [(t if result_t is None else result_t, total, v)
+                                                         for t, v in result]
 
 
 def render_policy(doc: dict, pol: dict, res: dict, out: Path, workspaces: Path, tmp: Path) -> Path | None:
@@ -713,7 +976,9 @@ def render_policy(doc: dict, pol: dict, res: dict, out: Path, workspaces: Path, 
     if t1 - t0 < 2.0:
         print(f"[showcase] {name}: state log too short ({sl.last - sl.first:.1f} s), not rendered", flush=True)
         return None
-    shots = camera_shots(doc["robot"], t0, t1)
+    # a soccer clip stops after the ball's exit, before it is put back (the last frame is held when that is too early)
+    t1, freeze, result_t = ball_clip_plan(pol, res, sl, t0, t1)
+    shots = camera_shots(doc["robot"], t0, t1, pol["cameras"])
     shots_file = work / f"{name}.shots.json"
     shots_file.write_text(json.dumps(shots, indent=1))
     raw = work / f"{name}.raw.mp4"
@@ -721,11 +986,12 @@ def render_policy(doc: dict, pol: dict, res: dict, out: Path, workspaces: Path, 
     hl.sim_replay(hl.container_state_dir(work / name, workspaces), shots_file, raw, workspaces)
     segs = []
     pos = 0
-    for (angle, _), shot in zip(CAMERAS, shots):
+    for cam, shot in zip(pol["cameras"], shots):
         frames = hl.replay_frames(shot["t0"], shot["t1"], shot["speed"])
-        stat, steps = clip_segments(pol, res, sl, shot["t0"], frames / hl.FPS)
-        seg = work / f"{name}_{angle.split(',')[0].split()[0]}.mp4"
-        caption_clip(raw, max(0.0, (pos - 0.5) / hl.FPS), frames / hl.FPS, seg, pol, angle, stat, steps, tmp)
+        stat, steps, result = clip_segments(pol, res, sl, shot["t0"], frames / hl.FPS, freeze, result_t)
+        seg = work / f"{name}_{cam}.mp4"
+        caption_clip(raw, max(0.0, (pos - 0.5) / hl.FPS), frames / hl.FPS, seg, pol, ANGLES[cam][0], stat, steps, tmp,
+                     result, freeze)
         segs.append(seg)
         pos += frames
     clip = out / f"{name}.mp4"
@@ -750,7 +1016,7 @@ def render(doc: dict, pols: list[dict], out: Path, workspaces: Path, runtime: st
         # compilation: title card, per clip an intro card + the clip, summary card
         parts = []
         card = tmp / "title.png"
-        hl.card_png(title_card_lines([r["policy"] for r in results], runtime), card, tmp)
+        hl.card_png(title_card_lines([r["policy"] for r in results], runtime, doc.get("title")), card, tmp)
         parts_file = work / "title.mp4"
         hl.card_clip(card, 4.0, parts_file)
         parts.append(parts_file)
@@ -784,7 +1050,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("file", nargs="?", default=str(DEFAULT_FILE), help="scenario file (default scenarios/policies_1_2_28.yaml)")
     ap.add_argument("--only", default=None, help="comma-separated policy names (default all)")
-    ap.add_argument("--out", default=str(DEFAULT_OUT), help="output folder, under this repo")
+    ap.add_argument("--out", default=None, help="output folder, under this repo (default results/policies_1_2_28 for the "
+                    "default file, else results/<file stem>)")
     ap.add_argument("--list", action="store_true", help="list the policies and what each scenario commands")
     ap.add_argument("--render-only", action="store_true", help="only render the videos from an earlier run's work/")
     ap.add_argument("--no-render", action="store_true", help="only run the scenarios, no videos")
@@ -799,7 +1066,12 @@ def main(argv: list[str] | None = None) -> int:
         for p in pols:
             print(f"{p['name']:<28} {p['tag']:<8} {p['alias_en']}: {commanded_text(p)}")
         return 0
-    out = Path(args.out).resolve()
+    if args.out:
+        out = Path(args.out).resolve()
+    elif Path(args.file).resolve() == DEFAULT_FILE.resolve():
+        out = DEFAULT_OUT
+    else:
+        out = ROOT / "results" / Path(args.file).stem
     if args.drive:
         if not ros_env_ok():
             if os.environ.get("SHOWCASE_REEXEC"):

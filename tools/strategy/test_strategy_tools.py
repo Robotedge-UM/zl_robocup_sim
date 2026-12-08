@@ -1130,6 +1130,207 @@ class PolicyShowcaseTests(unittest.TestCase):
         self.assertFalse(self.ps.run_ok(self.ps.evaluate({"no_rejected_intents": True}, tl, ev)))
         self.assertTrue(self.ps.run_ok(self.ps.evaluate({"no_rejected_intents": True}, tl, ev[:1])))
 
+    # ---- ball_out, new checks, cameras, EXISTING ----
+    def test_classify_ball_exit(self):
+        c = self.ps.classify_ball_exit
+        self.assertIsNone(c((6.9, 0.0), (6.99, 0.0)))
+        g = c((6.9, 0.4), (7.2, 0.46))   # crosses x = 7 at u = 1/3, y = 0.42
+        self.assertEqual((g["result"], g["side"]), ("goal", "+x"))
+        self.assertAlmostEqual(g["exit"][1], 0.42)
+        self.assertEqual(g["detail"], "goal (+x goal, y = 0.42)")
+        self.assertEqual(c((-6.9, -0.4), (-7.2, -0.4))["side"], "-x")
+        o = c((6.9, 2.0), (7.2, 2.0))   # over the goal line, wide of the goal mouth
+        self.assertEqual(o["result"], "out")
+        self.assertIn("goal line", o["detail"])
+        self.assertEqual(c((6.9, 1.29), (7.1, 1.29))["result"], "goal")
+        self.assertEqual(c((6.9, 1.31), (7.1, 1.31))["result"], "out")
+        t = c((3.0, 4.4), (3.2, 4.6))   # touchline at y = 4.5, x = 3.1
+        self.assertEqual(t["result"], "out")
+        self.assertEqual(t["detail"], "out over the touchline at x = 3.1")
+        # the corner: the touchline is crossed first, so it is out even though x ends beyond the goal line
+        self.assertIn("touchline", c((6.5, 4.4), (7.1, 4.6))["detail"])
+
+    def test_ball_at_rest(self):
+        hist = [(i * 0.02, (3.0, 1.0)) for i in range(100)]   # 2 s without moving
+        self.assertTrue(self.ps.ball_at_rest(hist))
+        self.assertFalse(self.ps.ball_at_rest(hist[:50]))   # only 1 s of history
+        hist[-30] = (hist[-30][0], (3.2, 1.0))   # moved 0.2 m within the last 1.5 s
+        self.assertFalse(self.ps.ball_at_rest(hist))
+
+    def test_ball_watch_goal_and_teleport(self):
+        w = self.ps.BallWatch((3.0, 0.0), 0.0)
+        t = 0.0
+        res = None
+        for k in range(1, 100):   # rolls +x at 6 m/s, 50 Hz
+            t += 0.02
+            res = w.update(t, (3.0 + 6.0 * t, 0.0))
+            if res:
+                break
+        self.assertEqual(res["result"], "goal")
+        self.assertAlmostEqual(res["exit"][0], 7.0, places=6)
+        self.assertAlmostEqual(res["travel"], 4.0, places=6)
+        # teleported to the centre spot right after the last position on the pitch
+        w = self.ps.BallWatch((3.0, 0.0), 0.0)
+        for k, x in enumerate((3.1, 3.9, 4.7, 5.5, 6.3, 6.95), 1):
+            self.assertIsNone(w.update(k * 0.02, (x, 0.5)))
+        res = w.update(0.2, (0.0, 0.0))
+        self.assertEqual((res["result"], res["side"]), ("goal", "+x"))
+        self.assertAlmostEqual(res["exit"][0], 7.0)
+        # teleported while moving along the goal line, wide: out over the goal line
+        w = self.ps.BallWatch((3.0, 3.0), 0.0)
+        for k, p in enumerate(((3.8, 3.0), (4.6, 3.0), (5.4, 3.0), (6.2, 3.0), (6.95, 3.0)), 1):
+            w.update(k * 0.02, p)
+        self.assertEqual(w.update(0.2, (0.0, 0.0))["result"], "out")
+
+    def test_ball_watch_stopped_and_in_play(self):
+        w = self.ps.BallWatch((2.0, 0.0), 0.0)
+        res = None
+        for k in range(1, 400):   # rolls 0.5 m then rests, 50 Hz
+            t = k * 0.02
+            res = w.update(t, (2.0 + min(0.5, t * 2.0), 0.0))
+            if res:
+                break
+        self.assertEqual(res["result"], "stopped")
+        self.assertEqual(res["detail"], "stopped at (2.5, 0.0)")
+        self.assertGreater(t, 1.5)
+        w = self.ps.BallWatch((2.0, 0.0), 0.0)   # never moved enough: no "stopped"
+        self.assertTrue(all(w.update(k * 0.02, (2.1, 0.0)) is None for k in range(1, 200)))
+        self.assertEqual(w.in_play(12)["detail"], "still in play after 12 s")
+
+    def test_ball_out_step_parsing_and_text(self):
+        ps = self.ps
+        st = ps.parse_steps([{"do": "ball_out", "secs": 12}], "s")[0]
+        self.assertEqual((st["secs"], st["after"]), (12.0, 1.5))
+        self.assertEqual(ps.parse_steps([{"do": "ball_out", "secs": 12, "after": 3}], "s")[0]["after"], 3.0)
+        self.assertEqual(ps.step_text(st), "watch the ball until it goes in or out (max 12 s)")
+        for bad in ({"do": "ball_out"}, {"do": "ball_out", "secs": 12, "after": -1}, {"do": "ball_out", "secs": 12, "vx": 1}):
+            with self.assertRaises(ps.ShowcaseError):
+                ps.parse_steps([bad], "s")
+
+    def test_check_ball_left_pitch(self):
+        ev = lambda r, d, **k: [{"do": "switch"}, dict({"do": "ball_out", "ball_result": r, "ball_detail": d}, **k)]
+        chk = {"ball_left_pitch": True}
+        res = self.ps.evaluate(chk, [], ev("goal", "goal (+x goal, y = 0.42)"))
+        self.assertEqual((res[0]["ok"], res[0]["detail"]), (True, "goal (+x goal, y = 0.42)"))
+        self.assertTrue(self.ps.evaluate(chk, [], ev("out", "out over the touchline at x = 3.1"))[0]["ok"])
+        res = self.ps.evaluate(chk, [], ev("stopped", "stopped at (5.2, 0.3)", ball_exit=[5.2, 0.3]))
+        self.assertFalse(res[0]["ok"])
+        self.assertIn("stopped at (5.2, 0.3)", res[0]["detail"])
+        res = self.ps.evaluate(chk, [], ev("in play", "still in play after 12 s", ball_exit=[4.0, 1.0]))
+        self.assertFalse(res[0]["ok"])
+        self.assertIn("(4.0, 1.0)", res[0]["detail"])
+        self.assertFalse(self.ps.evaluate(chk, [], [{"do": "switch"}])[0]["ok"])
+        r = {"policy": self.pol("t4_kicking"), "ok": False, "note": "x", "checks": res}
+        self.assertIn("still in play", self.ps.short_note(r))
+
+    def test_check_no_recovery(self):
+        ok = self.rows([(0.5, "z01_front_flip", 0.8, (0, 0), None, False), (7.0, "z01_pa_walk", 0.8, (0, 0), None, False)])
+        res = self.ps.evaluate({"no_recovery": True}, ok, [])
+        self.assertEqual((res[0]["ok"], res[0]["detail"]), (True, "landed, no fall recovery"))
+        fell = ok + self.rows([(8.25, "z01_amp_recovery", 0.3, (0, 0), None, False)])
+        res = self.ps.evaluate({"no_recovery": True}, fell, [])
+        self.assertEqual((res[0]["ok"], res[0]["detail"]), (False, "fell: recovery policy took over at t = 8.2 s"))
+
+    def test_cameras(self):
+        ps = self.ps
+        good = {"name": "m", "tag": "EXISTING", "alias": "a", "alias_en": "b", "what": "w", "robot_pose": [0, 0, 0],
+                "steps": [{"do": "hold", "secs": 1}]}
+        self.assertEqual(ps.parse_doc({"policies": [good]})["policies"][0]["cameras"], ["wide", "side"])
+        self.assertEqual(ps.parse_doc({"policies": [dict(good, cameras=["wide", "ball", "goal"])]})["policies"][0]["cameras"],
+                         ["wide", "ball", "goal"])
+        for bad in (["top"], [], "wide", ["wide", "wide"]):
+            with self.assertRaises(ps.ShowcaseError, msg=str(bad)):
+                ps.parse_doc({"policies": [dict(good, cameras=bad)]})
+        shots = ps.camera_shots("robot_05", 1.0, 5.0, ["side", "ball", "goal"])
+        self.assertEqual([s["camera"]["type"] for s in shots], ["track", "track", "free"])
+        self.assertEqual([s["camera"].get("body") for s in shots[:2]], ["robot_05", "soccer_ball"])
+        self.assertEqual(shots[2]["camera"]["lookat"], [5.0, 0.0, 0.3])
+        self.assertEqual(ps.camera_shots("robot_05", 1.0, 5.0)[0]["camera"]["body"], "robot_05")   # default angles
+
+    def test_existing_tag_and_second_file(self):
+        ps = self.ps
+        d2 = ps.load_policies(HERE / "scenarios" / "policies_soccer_stunts.yaml")
+        names = [p["name"] for p in d2["policies"]]
+        self.assertEqual(len(names), 14)
+        self.assertEqual({p["tag"] for p in d2["policies"]}, {"EXISTING"})
+        self.assertEqual(d2["runtime"], "1.2.28")
+        for n in ("t4_kick", "t4_kicking", "z01_bigshoot"):
+            p = next(p for p in d2["policies"] if p["name"] == n)
+            self.assertEqual([s["do"] for s in p["steps"]], ["switch", "ball_out", "home"])
+            self.assertEqual(p["check"], {"model_seen": n, "ball_left_pitch": True})
+            self.assertEqual(p["cameras"], ["wide", "ball"])
+        self.assertTrue(all(p["check"].get("no_recovery") for p in d2["policies"] if p["name"].endswith(("flip", "jump", "jump_02", "jump_l"))))
+        lines = [t for t, _, _ in ps.title_card_lines(d2["policies"], "1.2.28", d2["title"])]
+        self.assertEqual(lines[0], "Sprint, soccer and stunt policies of zl_robot 1.2.28")
+        self.assertIn("EXISTING", lines)
+        self.assertNotIn("NEW", lines)
+        res = [{"policy": p, "ok": True, "note": "n", "checks": []} for p in d2["policies"][:2]]
+        md = ps.summary_md(res, d2, "1.2.28")
+        self.assertTrue(md.startswith("# Sprint, soccer and stunt policies of zl_robot 1.2.28"))
+        self.assertNotIn("new and updated", md.lower())
+        self.assertNotIn("new and updated", " ".join(t for t, _, _ in ps.title_card_lines(d2["policies"], "1.2.28")))
+        self.assertEqual([t for t, _, _ in ps.intro_card_lines(d2["policies"][0])][1], "EXISTING")
+        # the 1.2.28 file keeps its wording
+        self.assertEqual([t for t, _, _ in ps.title_card_lines(self.doc["policies"], "1.2.28")][0],
+                         "zl_robot 1.2.28: new and updated policies")
+        self.assertTrue(ps.summary_md([], self.doc, "1.2.28").startswith("# zl_robot 1.2.28: new and updated policies on one robot"))
+
+    def test_clip_end(self):
+        ps = self.ps
+        self.assertEqual(ps.clip_end_time(20.0, None, 1.5, None), 20.0)
+        self.assertEqual(ps.clip_end_time(20.0, 8.0, 1.5, None), 9.5)
+        self.assertAlmostEqual(ps.clip_end_time(20.0, 8.0, 1.5, 8.6), 8.5)   # reset before exit + after
+        self.assertEqual(ps.clip_end_time(20.0, 8.0, 1.5, 12.0), 9.5)        # reset later: exit + after wins
+        self.assertEqual(ps.clip_end_time(9.0, 8.0, 1.5, None), 9.0)         # never longer than the clip
+        self.assertEqual(ps.clip_end_time(20.0, 0.2, 0.0, 0.1), 1.0)         # floor
+        sl = types.SimpleNamespace(sim_of_wall=lambda w: w)
+        pol = ps.load_policies(HERE / "scenarios" / "policies_soccer_stunts.yaml")["policies"][2]   # t4_kicking: switch, ball_out (after 1.5), home
+        tl = [{"wall": 100.0 + 0.1 * k, "ball": (5.0, 0.0) if k < 63 else (0.0, 0.0)} for k in range(100)]
+        ev = {"i": 1, "do": "ball_out", "ball_exit_wall": 105.0, "ball_result": "goal"}
+        self.assertAlmostEqual(ps.ball_reset_wall(ev, tl), 106.3)   # fallback: first row 1 m+ from the previous
+        self.assertEqual(ps.ball_reset_wall(dict(ev, ball_reset_wall=105.9), tl), 105.9)
+        self.assertAlmostEqual(ps.ball_clip_end(pol, {"steps": [ev], "timeline": tl}, sl, 100.0, 110.0), 106.2)
+        ev2 = dict(ev, ball_reset_wall=105.8)
+        self.assertAlmostEqual(ps.ball_clip_end(pol, {"steps": [ev2], "timeline": tl}, sl, 100.0, 110.0), 105.7)
+        self.assertEqual(ps.ball_clip_end(pol, {"steps": [dict(ev, ball_result="in play")], "timeline": tl}, sl, 100.0, 110.0), 110.0)
+        self.assertEqual(ps.ball_clip_end(pol, {"steps": [{"i": 0, "do": "switch"}], "timeline": []}, sl, 100.0, 110.0), 110.0)
+
+    def test_freeze_plan(self):
+        ps = self.ps
+        # reset right at the exit (0.05 s after): rendered part ends at 7.95, held 1.5 s min, caption before the end
+        end, fr, rt = ps.freeze_plan(20.0, 8.0, 1.5, 8.05)
+        self.assertAlmostEqual(end, 7.95)
+        self.assertAlmostEqual(fr, 1.55)   # exit + after (9.5) - 7.95
+        self.assertAlmostEqual(rt, 7.85)   # min(exit 8.0, end - 0.1)
+        # reset 0.5 s after the exit: rendered to 8.4, hold until 9.5 = 1.1 s, but at least 1.5
+        end, fr, rt = ps.freeze_plan(20.0, 8.0, 1.5, 8.5)
+        self.assertAlmostEqual((end, fr, rt), (8.4, 1.5, 8.0))
+        # no reset, or the reset after exit + after: no freeze, caption at the exit
+        self.assertEqual(ps.freeze_plan(20.0, 8.0, 1.5, None), (9.5, 0.0, 8.0))
+        self.assertEqual(ps.freeze_plan(20.0, 8.0, 1.5, 12.0), (9.5, 0.0, 8.0))
+        self.assertEqual(ps.freeze_plan(20.0, None, 1.5, None), (20.0, 0.0, None))
+        # captions / status run over the freeze, the result starts at result_t
+        sl = types.SimpleNamespace(sim_of_wall=lambda w: w)
+        pol = self.pol("t4_kicking")
+        res = {"timeline": [{"wall": 10.0, "model": "m", "state": "s"}, {"wall": 17.0, "model": "n", "state": "s"}],
+               "steps": [{"i": 0, "wall0": 10.0}, {"i": 1, "wall0": 10.5, "ball_exit_wall": 18.0, "ball_result": "goal"}]}
+        stat, steps, result = ps.clip_segments(pol, res, sl, 10.0, 7.95, 1.55, 7.85)
+        self.assertEqual(stat[-1][1], 9.5)
+        self.assertEqual(stat[-1][2], ps.status_text("n", "s"))
+        self.assertEqual(steps[-1][1], 9.5)
+        self.assertEqual(result, [(7.85, 9.5, "GOAL")])
+
+    def test_clip_segments_result_overlay(self):
+        ps = self.ps
+        sl = types.SimpleNamespace(sim_of_wall=lambda w: w)
+        pol = self.pol("t4_kicking")
+        res = {"timeline": [{"wall": 10.0, "model": "m", "state": "s"}],
+               "steps": [{"i": 0, "wall0": 10.0}, {"i": 1, "wall0": 10.5, "ball_exit_wall": 14.0, "ball_result": "goal"}]}
+        stat, steps, result = ps.clip_segments(pol, res, sl, 10.0, 8.0)
+        self.assertEqual(result, [(4.0, 8.0, "GOAL")])
+        res["steps"][1]["ball_result"] = "in play"
+        self.assertEqual(ps.clip_segments(pol, res, sl, 10.0, 8.0)[2], [])
+
     def test_relay_publishes_the_outward_goal_normal(self):
         src = (HERE.parent.parent / "src/robocup_sim_bridge/src/sim_relay_node.cpp").read_text()
         self.assertIn("goal_normal_outward", src)
