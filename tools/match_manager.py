@@ -761,8 +761,8 @@ class MatchOfficial:
             self.counters["manual"] += 1
             self.log_event("info", f"自动判罚已{'开启' if self.auto else '关闭'}")
         elif k == "place_ball":
-            x = max(-6.95, min(6.95, float(c.get("x", 0.0))))
-            y = max(-4.45, min(4.45, float(c.get("y", 0.0))))
+            x = max(-(FIELD_HALF_LEN - 0.05), min(FIELD_HALF_LEN - 0.05, float(c.get("x", 0.0))))
+            y = max(-(FIELD_HALF_WID - 0.05), min(FIELD_HALF_WID - 0.05, float(c.get("y", 0.0))))
             self._apply_ball(x, y)
             self.fk_hold = None   # 人工干预摆球，停止就位监视
             self.counters["manual"] += 1
@@ -793,7 +793,7 @@ class MatchOfficial:
                 label = "角球"
             else:
                 px = math.copysign(GOAL_KICK_X, -1.0 if (team == "our") == (self.our_side == "a") else 1.0)
-                py = max(-2.0, min(2.0, by))
+                py = max(-GOAL_KICK_HALF_Y, min(GOAL_KICK_HALF_Y, by))
                 label = "球门球"
             self._apply_ball(px, py)
             self.referee.enqueue_freekick(secondary, team, f"手动{label}→{'我方' if team == 'our' else '对方'}")
