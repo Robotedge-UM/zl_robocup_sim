@@ -1,0 +1,219 @@
+# Showcase of existing runtime policies in zl_robot 1.2.28: a sprint walk, three soccer kick policies and ten stunts
+# (tools/strategy/policy_showcase.py). Every soccer clip lasts until the ball goes into a goal or leaves the pitch.
+# One robot, no brain: the tool itself places the robot (and ball), stands it up, switches to the policy through the
+# runtime's rl_manager/switch_model service, lets it run and puts it back on the walking policy.
+# Alias = the runtime's rl_models.csv `alias` column (Chinese), alias_en its translation.
+#
+# Fields per policy:
+#   tag            NEW (registered in 1.2.28), UPDATED (new weights / adapter in 1.2.28) or EXISTING (registered before
+#                  the runtime version of the file; all policies here)
+#   robot_pose     [x, y, theta] in the world frame; the robot is team B, whose own frame is the world frame
+#                  (it attacks the +x goal at x = 7)
+#   ball           [x, y] world, or omitted: the ball is parked off to the side
+#   setup          steps that are NOT recorded (e.g. squat first); the state log starts after them
+#   steps          the recorded steps, in order. do: switch (model) | hold (secs) | cmd_vel (vx, vy, wz, secs) |
+#                  motion (action = the adapter's motion selector, secs, optional vx/vy/wz) | home (back to the walk
+#                  policy, optional secs) | ball_out (secs = the longest wait, after = seconds recorded after the ball's
+#                  exit, default 1.5: watches the ball until it goes into a goal, out of the pitch or comes to rest).
+#                  Any step may carry a `note`: the caption text for it (default: the command)
+#   check          what must hold afterwards for the run to count as OK (see policy_showcase.evaluate); here also
+#                  ball_left_pitch (a ball_out step ended with goal or out) and no_recovery (no fall recovery)
+#   cameras        angles rendered, from: wide (3/4 view), side (close-up side view), ball (follows the ball side-on),
+#                  goal (view of the +x goal); default [wide, side]
+#
+# t4_high_jump_03 is registered with the same config, adapter and model files as t4_high_jump_02, so it is not shown
+# separately. The runtime hands motion clips back to its default model by itself at the end of the reference motion;
+# the `home` step makes sure.
+title: Sprint, soccer and stunt policies of zl_robot 1.2.28
+runtime: 1.2.28
+description: Sprint, soccer and stunt policies of zl_robot 1.2.28, one simple scenario each, on robot_05 (team B)
+robot: robot_05
+home_model: z01_pa_walk
+policies:
+  - name: t4_sprint
+    tag: EXISTING
+    alias: 快走
+    alias_en: fast walk
+    what: "switch to t4_sprint, cmd_vel 1.2 m/s forward for 5 s, then a 0.6 m/s curve (wz 0.6 rad/s) for 3 s"
+    robot_pose: [-5.0, 0.0, 0.0]
+    steps:
+      - {do: switch, model: t4_sprint}
+      - {do: hold, secs: 1}
+      - {do: cmd_vel, vx: 1.2, secs: 5}
+      - {do: cmd_vel, vx: 0.6, wz: 0.6, secs: 3}
+      - {do: hold, secs: 1}
+      - {do: home}
+    check: {model_seen: t4_sprint, model_stays: t4_sprint, alt_above: 0.70, travelled_at_least: 2.0}
+    cameras: [wide, side]
+
+  - name: t4_kick
+    tag: EXISTING
+    alias: 踢球
+    alias_en: kick
+    what: "ball 0.6 m ahead; the policy reads the ball (perception/target_point) and the +x goal (perception/target_destination), both from ground truth through the sim's relay, and kicks until the ball is in the goal or out"
+    robot_pose: [2.5, 0.0, 0.0]
+    ball: [3.1, 0.0]
+    steps:
+      - {do: switch, model: t4_kick}
+      - {do: ball_out, secs: 12}
+      - {do: home}
+    check: {model_seen: t4_kick, ball_left_pitch: true}
+    cameras: [wide, ball]
+
+  - name: t4_kicking
+    tag: EXISTING
+    alias: 踢球(AMP)
+    alias_en: kick (AMP)
+    what: "ball 0.6 m ahead, perception/ball and target_goal_normal = outward normal of the +x goal: the robot kicks towards the +x goal until the ball is in the goal or out"
+    robot_pose: [1.5, 0.0, 0.0]
+    ball: [2.1, 0.0]
+    steps:
+      - {do: switch, model: t4_kicking}
+      - {do: ball_out, secs: 12}
+      - {do: home}
+    check: {model_seen: t4_kicking, ball_left_pitch: true}
+    cameras: [wide, ball]
+
+  - name: z01_bigshoot
+    tag: EXISTING
+    alias: 大力射门
+    alias_en: power shot
+    what: "a motion-imitation clip with no ball input: its reference motion runs up about 2.5 m and swings the right foot through at about t = 3.0 s, then spins round. The ball sits where the foot meets it in this sim, about 2.1 m ahead and 0.25 m left of the start (the robot drifts left of the reference run-up), found by trying placements"
+    robot_pose: [-0.5, 0.06, 0.0]
+    ball: [1.6, 0.30]
+    steps:
+      - {do: switch, model: z01_bigshoot}
+      - {do: ball_out, secs: 14}
+      - {do: home}
+    check: {model_seen: z01_bigshoot, ball_left_pitch: true}
+    cameras: [wide, ball]
+
+  - name: z01_front_flip
+    tag: EXISTING
+    alias: 前空翻
+    alias_en: front flip
+    what: "switch to z01_front_flip (front flip): a motion-imitation clip that plays its reference motion and hands back to the walk policy itself; the robot must land standing, without the fall recovery"
+    robot_pose: [-1.0, 0.0, 0.0]
+    steps:
+      - {do: switch, model: z01_front_flip}
+      - {do: hold, secs: 7, note: "no further command: the policy plays its front flip motion"}
+      - {do: home, secs: 4}
+    check: {model_seen: z01_front_flip, no_recovery: true, alt_above: 0.70}
+    cameras: [wide, side]
+
+  - name: z01_pa_front_flip
+    tag: EXISTING
+    alias: 前空翻
+    alias_en: front flip (parallel ankle)
+    what: "switch to z01_pa_front_flip (front flip (parallel ankle)): a motion-imitation clip that plays its reference motion and hands back to the walk policy itself; the robot must land standing, without the fall recovery"
+    robot_pose: [-1.0, 0.0, 0.0]
+    steps:
+      - {do: switch, model: z01_pa_front_flip}
+      - {do: hold, secs: 7, note: "no further command: the policy plays its front flip (parallel ankle) motion"}
+      - {do: home, secs: 4}
+    check: {model_seen: z01_pa_front_flip, no_recovery: true, alt_above: 0.70}
+    cameras: [wide, side]
+
+  - name: t4_front_flip
+    tag: EXISTING
+    alias: 前空翻
+    alias_en: front flip
+    what: "switch to t4_front_flip (front flip): a motion-imitation clip that plays its reference motion and hands back to the walk policy itself; the robot must land standing, without the fall recovery"
+    robot_pose: [-1.0, 0.0, 0.0]
+    steps:
+      - {do: switch, model: t4_front_flip}
+      - {do: hold, secs: 7, note: "no further command: the policy plays its front flip motion"}
+      - {do: home, secs: 4}
+    check: {model_seen: t4_front_flip, no_recovery: true, alt_above: 0.70}
+    cameras: [wide, side]
+
+  - name: z01_side_flip
+    tag: EXISTING
+    alias: 侧空翻
+    alias_en: side flip
+    what: "switch to z01_side_flip (side flip): a motion-imitation clip that plays its reference motion and hands back to the walk policy itself; the robot must land standing, without the fall recovery"
+    robot_pose: [-1.0, 0.0, 0.0]
+    steps:
+      - {do: switch, model: z01_side_flip}
+      - {do: hold, secs: 8, note: "no further command: the policy plays its side flip motion"}
+      - {do: home, secs: 4}
+    check: {model_seen: z01_side_flip, no_recovery: true, alt_above: 0.70}
+    cameras: [wide, side]
+
+  - name: t4_side_flip
+    tag: EXISTING
+    alias: 侧空翻
+    alias_en: side flip
+    what: "switch to t4_side_flip (side flip): a motion-imitation clip that plays its reference motion and hands back to the walk policy itself; the robot must land standing, without the fall recovery"
+    robot_pose: [-1.0, 0.0, 0.0]
+    steps:
+      - {do: switch, model: t4_side_flip}
+      - {do: hold, secs: 8, note: "no further command: the policy plays its side flip motion"}
+      - {do: home, secs: 4}
+    check: {model_seen: t4_side_flip, no_recovery: true, alt_above: 0.70}
+    cameras: [wide, side]
+
+  - name: z01_jd_jump
+    tag: EXISTING
+    alias: 跳高
+    alias_en: high jump
+    what: "switch to z01_jd_jump (high jump): a motion-imitation clip that plays its reference motion and hands back to the walk policy itself; the robot must land standing, without the fall recovery"
+    robot_pose: [-1.0, 0.0, 0.0]
+    steps:
+      - {do: switch, model: z01_jd_jump}
+      - {do: hold, secs: 8, note: "no further command: the policy plays its high jump motion"}
+      - {do: home, secs: 4}
+    check: {model_seen: z01_jd_jump, no_recovery: true, alt_above: 0.70}
+    cameras: [wide, side]
+
+  - name: t4_high_jump_02
+    tag: EXISTING
+    alias: 跳高2
+    alias_en: high jump 2
+    what: "switch to t4_high_jump_02 (high jump 2): a motion-imitation clip that plays its reference motion and hands back to the walk policy itself; the robot must land standing, without the fall recovery"
+    robot_pose: [-1.0, 0.0, 0.0]
+    steps:
+      - {do: switch, model: t4_high_jump_02}
+      - {do: hold, secs: 10, note: "no further command: the policy plays its high jump 2 motion"}
+      - {do: home, secs: 4}
+    check: {model_seen: t4_high_jump_02, no_recovery: true, alt_above: 0.70}
+    cameras: [wide, side]
+
+  - name: t4_jd_jump
+    tag: EXISTING
+    alias: 原地跳
+    alias_en: jump on the spot
+    what: "switch to t4_jd_jump (jump on the spot): a motion-imitation clip that plays its reference motion and hands back to the walk policy itself; the robot must land standing, without the fall recovery"
+    robot_pose: [-1.0, 0.0, 0.0]
+    steps:
+      - {do: switch, model: t4_jd_jump}
+      - {do: hold, secs: 8, note: "no further command: the policy plays its jump on the spot motion"}
+      - {do: home, secs: 4}
+    check: {model_seen: t4_jd_jump, no_recovery: true, alt_above: 0.70}
+    cameras: [wide, side]
+
+  - name: t4_long_jump_l
+    tag: EXISTING
+    alias: 跳远
+    alias_en: long jump
+    what: "switch to t4_long_jump_l (long jump): a motion-imitation clip that plays its reference motion and hands back to the walk policy itself; the robot must land standing, without the fall recovery"
+    robot_pose: [-3.0, 0.0, 0.0]
+    steps:
+      - {do: switch, model: t4_long_jump_l}
+      - {do: hold, secs: 9, note: "no further command: the policy plays its long jump motion"}
+      - {do: home, secs: 4}
+    check: {model_seen: t4_long_jump_l, no_recovery: true, alt_above: 0.70}
+    cameras: [wide, side]
+
+  - name: z01_std_long_jump
+    tag: EXISTING
+    alias: 跳远
+    alias_en: long jump
+    what: "switch to z01_std_long_jump (long jump): a motion-imitation clip that plays its reference motion and hands back to the walk policy itself; the robot must land standing, without the fall recovery"
+    robot_pose: [-3.0, 0.0, 0.0]
+    steps:
+      - {do: switch, model: z01_std_long_jump}
+      - {do: hold, secs: 9, note: "no further command: the policy plays its long jump motion"}
+      - {do: home, secs: 4}
+    check: {model_seen: z01_std_long_jump, no_recovery: true, alt_above: 0.70}
+    cameras: [wide, side]
