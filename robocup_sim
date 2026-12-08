@@ -41,6 +41,7 @@ ROS_SETUP = "/opt/ros/humble/setup.bash"
 FIELDS = {
     "small": {
         "xml": "Z01_std_robocup.xml",
+        "goal_x": 7.02,
         "sim": {"sideline_y": 4.5, "team_a_x_range": [0.5, 6.5], "team_b_x_range": [-6.5, -0.5],
                 "camera_distance": 14.0, "camera_elevation": -70.0,
                 "camera_lookat_x": 0.0, "camera_lookat_y": 0.0},
@@ -49,6 +50,7 @@ FIELDS = {
     },
     "large": {
         "xml": "Z01_std_robocup_large.xml",
+        "goal_x": 11.02,
         "sim": {"sideline_y": 7.0, "team_a_x_range": [0.5, 10.5], "team_b_x_range": [-10.5, -0.5],
                 "camera_distance": 19.0, "camera_elevation": -70.0,
                 "camera_lookat_x": 0.0, "camera_lookat_y": -1.4},
@@ -384,11 +386,12 @@ def source_command(setup_files: list[str], command: str) -> list[str]:
 
 
 def save_state(run_dir: Path, pids: dict, host: str, robots: list[dict],
-               profile: str | None = None) -> None:
+               profile: str | None = None, field: str = DEFAULT_FIELD) -> None:
     state = {
         "run_id": run_dir.name,
         "host": host,
         "profile": profile,
+        "field": field,
         "robots": [r["name"] for r in robots],
         "pids": pids,
     }
@@ -725,6 +728,9 @@ def cmd_up(args) -> int:
         if live_state.get("profile") and live_state["profile"] != args.profile:
             die(f"运行中的 run {live_dir.name} profile={live_state['profile']}，"
                 f"本次 profile={args.profile}；请先 ./robocup_sim down")
+        if live_state.get("field", DEFAULT_FIELD) != args.field:
+            die(f"the running run {live_dir.name} is on the {live_state.get('field', DEFAULT_FIELD)} field, "
+                f"this up asks for {args.field}; ./robocup_sim down first")
         run_id = live_dir.name
         run_dir = live_dir
         info(f"复用运行中的 run {run_id}（alive={live_count(live_state)}）；"
@@ -764,7 +770,7 @@ def cmd_up(args) -> int:
     if (role == "all" or (role == "sim" and not args.no_match)) and not args.headless and not args.no_layout:
         role_layout(run_dir, pids)
     new_count = sum(1 for name in pids if name not in pids_before)
-    save_state(run_dir, pids, host, robots, args.profile)
+    save_state(run_dir, pids, host, robots, args.profile, args.field)
     info(f"{len(pids)} process groups recorded ({new_count} newly started); "
          f"logs under {run_dir / 'logs'}")
     return 0
@@ -799,9 +805,15 @@ def cmd_standup(args) -> int:
     return proc.returncode
 
 
-# Kickoff spots, each team's own frame (it defends -x): keeper on its goal line's middle, strikers in its half.
-# Team A defends +x (it attacks the x = -7.02 goal), so its spots are rotated 180 deg into the world frame.
-QUICK_SPOTS = {"goal_keeper": [(-6.5, 0.0)], "striker": [(-2.0, 1.5), (-2.0, -1.5), (-3.5, 0.0)]}
+# Kickoff spots, each team's own frame (it defends -x): keeper 0.5 m in front of its goal line's middle, strikers
+# in its half. Team A defends +x, so its spots are rotated 180 deg into the world frame.
+QUICK_SPOTS = {"goal_keeper": [(-6.5, 0.0)], "striker": [(-2.0, 1.5), (-2.0, -1.5), (-3.5, 0.0)]}  # small field
+
+
+def quick_spots(field: str) -> dict:
+    """QUICK_SPOTS with the keeper moved to the run's goal line (x = -11.02 + 0.52 on the large field)."""
+    keeper_x = -(FIELDS[field]["goal_x"] - 0.52)
+    return {**QUICK_SPOTS, "goal_keeper": [(keeper_x, 0.0)]}
 REFEREE_URL = "http://127.0.0.1:8090"
 
 
@@ -834,13 +846,14 @@ def cmd_kickoff(args) -> int:
     if not referee():
         die(f"referee panel {REFEREE_URL} not answering")
     if args.quick:
+        spots_by_role = quick_spots(state.get("field") or DEFAULT_FIELD)
         used: dict = {}
         pubs = []
         for name in names:
             r = by_name.get(name) or {}
             team = str(r.get("team", "A")).upper()
             role = r.get("role", "striker")
-            spots = QUICK_SPOTS.get(role) or QUICK_SPOTS["striker"]
+            spots = spots_by_role.get(role) or spots_by_role["striker"]
             k = used.get((team, role), 0)
             used[(team, role)] = k + 1
             x, y = spots[min(k, len(spots) - 1)]
