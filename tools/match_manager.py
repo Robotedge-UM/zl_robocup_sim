@@ -87,7 +87,7 @@ except ImportError as _e:  # 未 source 环境时给可读提示
           file=sys.stderr)
     sys.exit(2)
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]   # repo root (this file is tools/match_manager.py)
 
 CAMERA_FPS = 15.0           # 面板相机流上限 fps（与机器人 debug 图默认一致）
 CAMERA_STALE = 2.0          # 超过该时长没有新检测图 → 面板显示占位提示
