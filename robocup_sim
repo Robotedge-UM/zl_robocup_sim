@@ -35,6 +35,28 @@ import yaml
 ROOT = Path(__file__).resolve().parent
 RUNTIME = ROOT / "runtime"
 ROS_SETUP = "/opt/ros/humble/setup.bash"
+
+# up --field: the pitch, set the same everywhere (sim model and spawn, brain field preset, match manager).
+# small = 14 x 9 m (goal lines x = +-7.02), the default; large = 22 x 14 m (x = +-11.02).
+FIELDS = {
+    "small": {
+        "xml": "Z01_std_robocup.xml",
+        "sim": {"sideline_y": 4.5, "team_a_x_range": [0.5, 6.5], "team_b_x_range": [-6.5, -0.5],
+                "camera_distance": 14.0, "camera_elevation": -70.0,
+                "camera_lookat_x": 0.0, "camera_lookat_y": 0.0},
+        "brain": {"game.field_type": "adult_size", "zl_io.goal_line_x": 7.0,
+                  "zl_io.kick_targets_field_bound_x": 8.0, "zl_io.kick_targets_field_bound_y": 5.5},
+    },
+    "large": {
+        "xml": "Z01_std_robocup_large.xml",
+        "sim": {"sideline_y": 7.0, "team_a_x_range": [0.5, 10.5], "team_b_x_range": [-10.5, -0.5],
+                "camera_distance": 19.0, "camera_elevation": -70.0,
+                "camera_lookat_x": 0.0, "camera_lookat_y": -1.4},
+        "brain": {"game.field_type": "rcap_large", "zl_io.goal_line_x": 11.0,
+                  "zl_io.kick_targets_field_bound_x": 12.0, "zl_io.kick_targets_field_bound_y": 8.0},
+    },
+}
+DEFAULT_FIELD = "small"
 DEFAULT_ROSTER = ROOT / "roster.yaml"
 DEFAULT_INVENTORY = ROOT / "inventory.yaml"
 DEFAULT_ZL_ROOT = "~/zl_robot"
@@ -297,9 +319,10 @@ def render_brain_profile(path: Path, match_ip: str, overrides: dict | None = Non
 
 
 def render_sim_params(path: Path, cameras: str | None, camera_size: str | None = None,
-                      seed: int | None = None) -> None:
+                      seed: int | None = None, field: str = DEFAULT_FIELD) -> None:
     cfg = yaml.safe_load((ROOT / "configs/sim/sim.yaml").read_text()) or {}
     params = cfg.setdefault("/robot/sim_z01_std_robocup", {}).setdefault("ros__parameters", {})
+    params.update(FIELDS[field]["sim"])
     periods = [0] * 6
     if cameras:
         for name in cameras.replace(",", " ").split():
@@ -460,11 +483,15 @@ def role_sim(args, run_dir, pids, xml, host, robots, inv) -> None:
     if ball_source == "yolo" and args.headless:
         info("[WARN] --yolo with --headless: the headless sim renders no camera images, so YOLO sees nothing; "
              "drop --headless")
-    render_sim_params(sim_params, cameras, camera_size, getattr(args, "seed", None))
+    field = getattr(args, "field", DEFAULT_FIELD)
+    render_sim_params(sim_params, cameras, camera_size, getattr(args, "seed", None), field)
+    model = ROOT / "install/mj_sim/share/mj_sim/description/Z01_std_robocup/xml" / FIELDS[field]["xml"]
+    info(f"field: {field} ({model.name})")
     headless = "true" if args.headless else "false"
     cmd = (f"ros2 launch robocup_sim_bringup sim.launch.py "
            f"headless:={headless} sim_params_file:={shlex.quote(str(sim_params))} "
-           f"robot_active_mask:={shlex.quote(mask_of(robots))}")
+           f"robot_active_mask:={shlex.quote(mask_of(robots))} "
+           f"xml_path:={shlex.quote(str(model))}")
     spawn(pids, "sim", source_command([ROS_SETUP, new_setup], cmd),
           run_dir / "logs/sim.log", env)
     names = " ".join(r["name"] for r in robots)
@@ -578,7 +605,8 @@ def role_brain(args, run_dir, pids, xml, host, robots, inv, roster) -> None:
     for team in ("A", "B"):
         overrides = parse_brain_params(getattr(args, f"brain_param_{team.lower()}", None))
         profiles[team] = run_dir / (f"brain/sim_profile_{team}.yaml" if overrides else "brain/sim_profile.yaml")
-        render_brain_profile(profiles[team], str(match_ip), overrides)
+        field_params = dict(FIELDS[getattr(args, "field", DEFAULT_FIELD)]["brain"])
+        render_brain_profile(profiles[team], str(match_ip), {**field_params, **overrides})
         if overrides:
             info(f"team {team} brain parameter overrides: {overrides}")
     env = shell_env(xml, int((inv.get("domains") or {}).get("external", 100)), run_dir)
@@ -636,7 +664,8 @@ def role_match(args, run_dir, pids, xml, host, robots, inv, roster) -> None:
             f"{r['name']}:{str(r.get('team', 'A')).upper()}" for r in robots)
         cmd = (f"python3 {shlex.quote(str(mm))} --robots {names} "
                f"--team-map {team_map} "
-               f"--our-side {our.lower()} --referee-url http://127.0.0.1:8090")
+               f"--our-side {our.lower()} --referee-url http://127.0.0.1:8090 "
+               f"--field {getattr(args, 'field', DEFAULT_FIELD)}")
         if getattr(args, "ball_source", "gt") == "yolo":
             cmd += " --yolo"
         # it decodes /soccer/game_controller: with the receiver's messages (overlay on top)
@@ -944,8 +973,9 @@ def cmd_doctor(args) -> int:
                   f"{host} brain install")
     check((ROOT / "install/setup.bash").is_file(), "robocup_sim install")
     check((ROOT / "install/robocup_sim_bridge").exists(), "sim_relay built")
-    check((ROOT / "install/mj_sim/share/mj_sim/description/Z01_std_robocup/xml/"
-           "Z01_std_robocup.xml").is_file(), "six-robot MuJoCo XML")
+    for name, field in FIELDS.items():
+        check((ROOT / "install/mj_sim/share/mj_sim/description/Z01_std_robocup/xml" / field["xml"]).is_file(),
+              f"six-robot MuJoCo XML ({name} field)")
     check(bool(load_yaml(ROOT / "configs/brain/sim_profile.yaml")), "brain sim profile")
     print(f"[{'OK' if errors == 0 else 'FAIL'}] doctor: {errors} error(s)")
     return 0 if errors == 0 else 1
@@ -980,6 +1010,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="shorthand for --ball-source yolo: every robot's perception comes from its head-camera "
                          "YOLO, and /<r>/soccer/debug/detection_img (robot-style annotated image) is published "
                          "for the match manager's Camera tab / tools/rerun_camera.py")
+    up.add_argument("--field", default=DEFAULT_FIELD, choices=sorted(FIELDS),
+                    help="pitch: small = 14 x 9 m (default), large = 22 x 14 m; sets the sim model and spawn "
+                         "points, the brains' field preset and the match manager together")
     up.add_argument("--yolo-model", default=None,
                     help="覆盖 yolo-config 的 model_path（默认用仓库内权重）")
     up.add_argument("--yolo-config", default=None,
