@@ -28,6 +28,8 @@
   4) 面板（默认 0.0.0.0:8092，轮询式单页，无外部依赖）：
       GET  /            俯视球场 SVG + 逐机状态/策略链卡片 + 事件流 + 控制按钮
       GET  /api/snapshot 全部数据（JSON）
+      GET  /api/camera/<robot>.mjpg  机器人 YOLO 检测图（/<robot>/soccer/debug/detection_img 的 MJPEG 转发；
+                         首次请求才订阅；需 robocup_sim up --yolo）
       POST /api/command  {"cmd":"set_auto","on":bool} / {"cmd":"place_ball","x":..,"y":..} /
                          {"cmd":"place_center"} / {"cmd":"judge","secondary":7|8|9,"team":"our"|"opp"} /
                          {"cmd":"goal","side":"our"|"opp"}
@@ -56,7 +58,9 @@ import math
 import os
 import queue
 import re
+import select
 import signal
+import socket
 import sys
 import threading
 import time
@@ -73,6 +77,7 @@ try:
     from rclpy.qos import (DurabilityPolicy, HistoryPolicy, QoSProfile,
                            ReliabilityPolicy)
     from geometry_msgs.msg import Point, Vector3
+    from sensor_msgs.msg import CompressedImage
     from std_msgs.msg import String
     from yesense_interface.msg import NavAll
     from robot_interfaces.msg import RobotState
@@ -83,6 +88,9 @@ except ImportError as _e:  # 未 source 环境时给可读提示
     sys.exit(2)
 
 ROOT = Path(__file__).resolve().parents[2]
+
+CAMERA_FPS = 15.0           # 面板相机流上限 fps（与机器人 debug 图默认一致）
+CAMERA_STALE = 2.0          # 超过该时长没有新检测图 → 面板显示占位提示
 
 # ---- 场地几何（MuJoCo 世界系；与 Large soccer_field_large.xml 一致）----
 FIELD_HALF_LEN = 11.0       # 门线 |x|（场地 22m）
@@ -327,6 +335,7 @@ class MatchOfficial:
         self.pub_set_ball = None
         self.pub_set_twist = None
         self.httpd = None
+        self.cams = None
 
     # ================================================================ 日志 ----
     def log_event(self, kind, msg):
@@ -409,6 +418,7 @@ class MatchOfficial:
             }
 
         node.create_subscription(GameControlData, "/soccer/game_controller", on_gc, qos)
+        self.cams = CameraRelay(node, self.robots)
 
         # 摆球发布必须可靠（sim 的 /sim/set_ball_pose 订阅用默认 reliable，be 发布不匹配）
         self.pub_set_ball = node.create_publisher(Point, "/sim/set_ball_pose", 10)
@@ -438,6 +448,8 @@ class MatchOfficial:
     # ============================================================== 判定核心 ----
     def tick(self):
         now = time.time()
+        if self.cams:
+            self.cams.service()
         self._drain_cmds()
         self._service_spawn(now)
         self._sample_frame(now)
@@ -878,6 +890,8 @@ class MatchOfficial:
             "referee": {"url": self.referee.base_url,
                         "reachable": self.referee.reachable, "detail": ref},
             "gc": gc,
+            "camera_ages": self.cams.ages() if self.cams else {},
+            "yolo": bool(getattr(self.args, "yolo", False)),
             "robots": robots,
             "events": events,
         }
@@ -895,6 +909,56 @@ class MatchOfficial:
         self.referee.stop()
         if self.httpd:
             self.httpd.shutdown()
+
+
+class CameraRelay:
+    """/<robot>/soccer/debug/detection_img 的最新 JPEG 字节（不解码）。订阅在首次请求时才建（tick 线程里建）。"""
+
+    def __init__(self, node, robots):
+        self.node = node
+        self.robots = set(robots)
+        self.cond = threading.Condition()
+        self.frames = {}        # robot -> [seq, jpeg bytes, stamp(sec), 收到时刻]
+        self.wanted = set()     # HTTP 线程登记
+        self.subs = {}          # robot -> subscription（仅 tick 线程动）
+
+    def want(self, robot):
+        """HTTP 线程：登记要订阅的机器人；False = 不在名单内。"""
+        if robot not in self.robots:
+            return False
+        self.wanted.add(robot)
+        return True
+
+    def service(self):
+        """tick 线程：为新登记的机器人建订阅（避免跨线程动 rclpy 节点）。"""
+        for robot in list(self.wanted - set(self.subs)):
+            qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                             history=HistoryPolicy.KEEP_LAST)
+            self.subs[robot] = self.node.create_subscription(
+                CompressedImage, f"/{robot}/soccer/debug/detection_img",
+                self._make_cb(robot), qos)
+
+    def _make_cb(self, robot):
+        def cb(msg):  # 只存字节 + 时间戳
+            h = msg.header.stamp
+            with self.cond:
+                seq = self.frames[robot][0] + 1 if robot in self.frames else 1
+                self.frames[robot] = [seq, bytes(msg.data), h.sec + h.nanosec * 1e-9, time.time()]
+                self.cond.notify_all()
+        return cb
+
+    def wait_new(self, robot, last_seq, timeout):
+        """等到有比 last_seq 新的帧（或超时）；返回 (seq, bytes) 或 None。"""
+        with self.cond:
+            self.cond.wait_for(lambda: robot in self.frames and self.frames[robot][0] != last_seq,
+                               timeout=timeout)
+            f = self.frames.get(robot)
+            return (f[0], f[1]) if f and f[0] != last_seq else None
+
+    def ages(self):
+        now = time.time()
+        with self.cond:
+            return {r: round(now - f[3], 2) for r, f in self.frames.items()}
 
 
 # ================================================================ HTTP 面板 ----
@@ -926,8 +990,43 @@ class PanelHandler(BaseHTTPRequestHandler):
                 self._send_json(self.app.snapshot())
             except Exception as exc:  # 兜底：不让单个请求打断服务
                 self._send_json({"error": str(exc)}, 500)
+        elif path.startswith("/api/camera/") and path.endswith(".mjpg"):
+            self._stream_camera(path[len("/api/camera/"):-len(".mjpg")])
         else:
             self.send_error(404, "not found")
+
+    def _client_gone(self):
+        """客户端已断开？（可读且 peek 到 EOF）"""
+        try:
+            r, _, _ = select.select([self.connection], [], [], 0)
+            return bool(r) and self.connection.recv(1, socket.MSG_PEEK) == b""
+        except (OSError, ValueError):
+            return True
+
+    def _stream_camera(self, robot):
+        """multipart/x-mixed-replace：转发最新 JPEG 字节，≤ CAMERA_FPS；客户端断开即退出。"""
+        cams = self.app.cams
+        if not cams or not cams.want(robot):
+            self.send_error(404, "unknown robot")
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        last_seq, next_t = 0, 0.0
+        try:
+            while not self._client_gone():
+                time.sleep(max(0.0, next_t - time.time()))
+                got = cams.wait_new(robot, last_seq, 0.5)
+                if got is None:
+                    continue
+                last_seq, data = got
+                next_t = time.time() + 1.0 / CAMERA_FPS
+                self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                                 + str(len(data)).encode() + b"\r\n\r\n" + data + b"\r\n")
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
 
     def do_POST(self):  # noqa: N802
         if urlsplit(self.path).path != "/api/command":
@@ -947,7 +1046,7 @@ class PanelHandler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):  # 轮询/静态资源不刷屏
         msg = fmt % args
-        if "/api/snapshot" in msg or "GET / " in msg or "favicon" in msg:
+        if "/api/snapshot" in msg or "/api/camera/" in msg or "GET / " in msg or "favicon" in msg:
             return
         sys.stderr.write(f"[http] {msg}\n")
 
@@ -1001,6 +1100,14 @@ INDEX_HTML = """<!doctype html>
   button { background:#1f2430; color:var(--fg); border:1px solid var(--line);
            border-radius:8px; padding:5px 10px; cursor:pointer; font-size:12.5px; }
   button:hover { background:#283042; }
+  .cam-tools { display:flex; gap:6px; align-items:center; margin:-4px 0 8px; font-size:12.5px; }
+  .cam-tools button.on { background:#2a3a5c; border-color:#4b6cb7; }
+  .cam-tools select { background:#0c0e12; color:var(--fg); border:1px solid var(--line);
+                      border-radius:6px; padding:3px 6px; }
+  #camwrap { position:relative; background:#0c0e12; border-radius:8px; min-height:200px; }
+  #camimg { width:100%; display:block; border-radius:8px; }
+  #camnone { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+             text-align:center; color:var(--dim); padding:12px; background:#0c0e12; border-radius:8px; }
   input.num { width:64px; background:#0c0e12; color:var(--fg);
               border:1px solid var(--line); border-radius:6px; padding:4px 6px; }
 </style>
@@ -1020,6 +1127,16 @@ INDEX_HTML = """<!doctype html>
   <section>
     <div class="card">
       <h2>球场俯视（MuJoCo 世界系；绿=我方 红=对方；箭头=朝向）</h2>
+      <div class="cam-tools">
+        <button id="tab-field" class="on">球场 Field</button>
+        <button id="tab-cam">相机 Camera</button>
+        <select id="cam-robot" title="机器人 robot" style="display:none"></select>
+        <span id="cam-info" style="color:var(--dim)"></span>
+      </div>
+      <div id="camwrap" style="display:none">
+        <img id="camimg" alt="YOLO detections">
+        <div id="camnone"></div>
+      </div>
       <svg id="field" viewBox="0 0 728 476">
         <rect class="grass" x="0" y="0" width="728" height="476"></rect>
         <rect class="line" x="56" y="42" width="616" height="392"></rect>
@@ -1077,6 +1194,11 @@ const SCALE = 28, X0 = 13.0, Y0 = 8.5;
 const px = x => (x + X0) * SCALE;
 const py = y => (Y0 - y) * SCALE;
 let autoState = true;
+let camMode = localStorage.getItem("camMode") === "camera";
+let camRobot = localStorage.getItem("camRobot") || "";
+let camShown = "";      // 当前 <img> 对应的机器人（空 = 未连流）
+let camAges = {};
+let camYolo = false;
 
 const esc = s => String(s).replace(/[&<>"']/g,
   c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -1091,7 +1213,42 @@ async function refresh() {
   }
 }
 
+function setCam() {
+  const img = document.getElementById("camimg");
+  const want = camMode ? camRobot : "";
+  if (want !== camShown) {   // 只在选择变化时改 src；切回球场则断流
+    camShown = want;
+    if (want) img.src = "/api/camera/" + encodeURIComponent(want) + ".mjpg";
+    else img.removeAttribute("src");
+  }
+  document.getElementById("field").style.display = camMode ? "none" : "";
+  document.getElementById("camwrap").style.display = camMode ? "" : "none";
+  document.getElementById("cam-robot").style.display = camMode ? "" : "none";
+  document.getElementById("tab-field").classList.toggle("on", !camMode);
+  document.getElementById("tab-cam").classList.toggle("on", camMode);
+  const age = camAges[camRobot];
+  const live = age !== undefined && age < 2;
+  const none = document.getElementById("camnone");
+  none.style.display = (camMode && !live) ? "" : "none";
+  none.innerHTML = camYolo
+    ? "暂无检测图 no detection image yet（无头模式不出图）"
+    : "YOLO 未开启（真值模式）— start with --yolo<br>YOLO is off (ground-truth mode)";
+  document.getElementById("cam-info").textContent = camMode && live ? "（" + age + "s 前）" : "";
+}
+
 function render(s) {
+  // ---- 相机选择 ----
+  const sel = document.getElementById("cam-robot");
+  const names = s.robots.map(r => r.name);
+  if (sel.options.length !== names.length || names.some((n, i) => sel.options[i].value !== n)) {
+    sel.innerHTML = names.map(n => '<option value="' + esc(n) + '">' + esc(n) + '</option>').join("");
+  }
+  if (!names.includes(camRobot)) camRobot = names[0] || "";
+  sel.value = camRobot;
+  camAges = s.camera_ages || {};
+  camYolo = !!s.yolo;
+  setCam();
+
   // ---- 顶部徽章 ----
   const gc = s.gc;
   document.getElementById("b-gc").textContent = gc
@@ -1197,6 +1354,16 @@ async function cmd(obj) {
   }
 }
 
+document.getElementById("tab-field").addEventListener("click", () => {
+  camMode = false; localStorage.setItem("camMode", "field"); setCam();
+});
+document.getElementById("tab-cam").addEventListener("click", () => {
+  camMode = true; localStorage.setItem("camMode", "camera"); setCam();
+});
+document.getElementById("cam-robot").addEventListener("change", e => {
+  camRobot = e.target.value; localStorage.setItem("camRobot", camRobot); setCam();
+});
+
 document.querySelectorAll("[data-cmd]").forEach(b => {
   b.addEventListener("click", () => cmd(JSON.parse(b.dataset.cmd)));
 });
@@ -1229,6 +1396,8 @@ def main():
     ap.add_argument("--http-host", default="0.0.0.0", help="面板绑定地址")
     ap.add_argument("--referee-url", default="http://127.0.0.1:8090",
                     help="referee_ui 地址（不可达时仅摆球，联动降级）")
+    ap.add_argument("--yolo", action="store_true",
+                    help="仿真以 YOLO 感知运行（robocup_sim up --yolo）；否则 Camera 页只显示占位提示")
     ap.add_argument("--no-auto", action="store_true",
                     help="启动时关闭自动判罚（面板仍可手动摆球/判罚）")
     ap.add_argument("--duration", type=float, default=0.0, help="运行时长秒；0 = 常驻")
