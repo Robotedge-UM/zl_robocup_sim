@@ -217,7 +217,8 @@ def start_referee(a, out_dir: Path, tag: str) -> None:
        f"--opponent-team-id {ids['B']} --players-per-team 3 --quiet", out_dir / f"{tag}.referee_ui.log", 100)
     names = " ".join(r[0] for r in a.roster)
     # match_manager decodes /soccer/game_controller with the brain's messages
-    bg(f"python3 {GC_UI}/match_manager.py --robots {names} --our-side a --referee-url {GC_UI_URL}",
+    bg(f"python3 {ROOT / 'tools/match_manager.py'} --robots {names} --our-side a --referee-url {GC_UI_URL} "
+       f"--field small",
        out_dir / f"{tag}.match_manager.log", 10, overlay=a.brain_a)
     for name, team, pid, _role in a.roster:
         brain = a.brain_a if team == "A" else a.brain_b
