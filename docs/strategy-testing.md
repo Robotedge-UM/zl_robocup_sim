@@ -547,3 +547,17 @@ about 95 s wall. A drill with `--keeper-drill 3 --shot-approach 3` takes about 6
 - The grader works from the 10 Hz trace; a few shots may come out `open` or `not in trace`. Those are left out of the
   paired test.
 - Both teams share workspace A's GameController receiver; this is why their GameController messages must match.
+
+## Adjust benchmark scenarios
+
+`scenarios/striker_adjust.yaml` (robot_05 at 0.50 m) and `scenarios/keeper_adjust.yaml` (robot_01 at 0.54 m, ball
+in the centre of the box and wide at y = ±1.5) place the robot still, facing a still ball, at ±30°, ±60°, ±90° and
+±140° off the spot behind the ball. Each run ends at the kick handoff or after 20 s. Compare two brains with:
+
+```bash
+python3 tools/strategy/before_after.py --scenarios tools/strategy/scenarios/striker_adjust.yaml \
+    --before ../brain_main --after ../brain_pr --before-label main --after-label PR --repeat 2
+```
+
+The striker may end in a walking kick (`kick`) instead of the RL handoff; the check only passes on
+`auto_visual_kick`, so read the `end` column and the ball movement before the kick (`trace` in `runs.jsonl`) too.

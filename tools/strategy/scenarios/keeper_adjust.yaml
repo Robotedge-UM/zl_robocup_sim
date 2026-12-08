@@ -1,0 +1,62 @@
+# Adjust benchmark: robot placed at the orbit distance at mirrored angles off the kick line; compare two brains
+# with before_after.py (time to handoff, ball moved before the kick).
+description: >-
+  Goalkeeper clearance Adjust: stationary ball in our box, keeper standing at 0.54 m facing it, at an angle off
+  the spot behind the ball on the line to the opponent goal (= the radial clearance line for the centre ball).
+  Ends at the kick handoff (auto_visual_kick) or after 20 s.
+robots_needed: [robot_01]
+defaults:
+  robot: robot_01
+  timeout: 20
+  view: {center: ball, distance: 3.0, elevation: -70}
+scenarios:
+  keeper-centre+30:
+    desc: "keeper, ball centre of the box, +30 deg, 0.54 m"
+    ball: [-5.5, 0.0]
+    robot: {phi_off: 0.5236, r: 0.54}
+    check: {type: decisions, must_see: [auto_visual_kick], end_on: [auto_visual_kick], min_time: 0.5}
+  keeper-centre-30:
+    desc: "keeper, ball centre of the box, -30 deg, 0.54 m"
+    ball: [-5.5, 0.0]
+    robot: {phi_off: -0.5236, r: 0.54}
+    check: {type: decisions, must_see: [auto_visual_kick], end_on: [auto_visual_kick], min_time: 0.5}
+  keeper-centre+60:
+    desc: "keeper, ball centre of the box, +60 deg, 0.54 m"
+    ball: [-5.5, 0.0]
+    robot: {phi_off: 1.0472, r: 0.54}
+    check: {type: decisions, must_see: [auto_visual_kick], end_on: [auto_visual_kick], min_time: 0.5}
+  keeper-centre-60:
+    desc: "keeper, ball centre of the box, -60 deg, 0.54 m"
+    ball: [-5.5, 0.0]
+    robot: {phi_off: -1.0472, r: 0.54}
+    check: {type: decisions, must_see: [auto_visual_kick], end_on: [auto_visual_kick], min_time: 0.5}
+  keeper-centre+90:
+    desc: "keeper, ball centre of the box, +90 deg, 0.54 m"
+    ball: [-5.5, 0.0]
+    robot: {phi_off: 1.5708, r: 0.54}
+    check: {type: decisions, must_see: [auto_visual_kick], end_on: [auto_visual_kick], min_time: 0.5}
+  keeper-centre-90:
+    desc: "keeper, ball centre of the box, -90 deg, 0.54 m"
+    ball: [-5.5, 0.0]
+    robot: {phi_off: -1.5708, r: 0.54}
+    check: {type: decisions, must_see: [auto_visual_kick], end_on: [auto_visual_kick], min_time: 0.5}
+  keeper-centre+140:
+    desc: "keeper, ball centre of the box, +140 deg, 0.54 m"
+    ball: [-5.5, 0.0]
+    robot: {phi_off: 2.4435, r: 0.54}
+    check: {type: decisions, must_see: [auto_visual_kick], end_on: [auto_visual_kick], min_time: 0.5}
+  keeper-centre-140:
+    desc: "keeper, ball centre of the box, -140 deg, 0.54 m"
+    ball: [-5.5, 0.0]
+    robot: {phi_off: -2.4435, r: 0.54}
+    check: {type: decisions, must_see: [auto_visual_kick], end_on: [auto_visual_kick], min_time: 0.5}
+  keeper-wide+1.5+90:
+    desc: "keeper, ball wide y=+1.5, +90 deg, 0.54 m"
+    ball: [-5.5, 1.5]
+    robot: {phi_off: 1.5708, r: 0.54}
+    check: {type: decisions, must_see: [auto_visual_kick], end_on: [auto_visual_kick], min_time: 0.5}
+  keeper-wide-1.5+90:
+    desc: "keeper, ball wide y=-1.5, +90 deg, 0.54 m"
+    ball: [-5.5, -1.5]
+    robot: {phi_off: 1.5708, r: 0.54}
+    check: {type: decisions, must_see: [auto_visual_kick], end_on: [auto_visual_kick], min_time: 0.5}
