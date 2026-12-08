@@ -261,6 +261,42 @@ video. A FAIL with `(error)` is a run that could not be set up (see its reason i
 the brain. The key numbers are the decisions seen, the ball's displacement and the robot's path, plus the orbit
 direction for `orbit` checks. Placements, order and ball are fixed, so both brains see identical runs.
 
+## Comparing keeper setups
+
+To compare several settings of the same brain (here: without the RL kick, and two claim ranges), run each setup under
+its own tag and put the numbers and the placed situations side by side.
+
+1. Matches, one keeper against one striker, per setup (repeat with `--tag` and `--brain-param-a` changed):
+   ```bash
+   python3 tools/strategy/ab_match.py --brain-a ../brain_ws --lineup A=goal_keeper B=striker --quick \
+       --tag nokick --brain-param-a RLVisionKick.enableAutoVisualKick=false
+   python3 tools/strategy/ab_match.py --brain-a ../brain_ws --lineup A=goal_keeper B=striker --quick \
+       --tag claim20 --brain-param-a strategy.gk_claim_inner_range=2.0 --brain-param-a strategy.gk_claim_outer_range=2.0
+   python3 tools/strategy/keeper_stats.py results/ nokick claim20 --json results/keeper_stats.json
+   ```
+   `keeper_stats.py DIR TAG...` reads `DIR/<tag>_<n>.trace.jsonl` and prints a markdown table per setup: goals against,
+   ball in the box, how often the keeper left its arc (tries -> kicks, cleared, the opponent got there first), time to
+   kick. Its definitions are in the script's docstring. The JSON is for the video below.
+2. The placed situations, per setup (the sim is brought up with the setup's params, then the scenarios run and are
+   recorded; the clip names carry the label):
+   ```bash
+   docker/sim.sh up --robots "robot_01 robot_05" --brain-ws-a ../brain_ws --brain-ws-b ../brain_ws --no-play \
+       --brain-param-a RLVisionKick.enableAutoVisualKick=false
+   docker/sim.sh exec "cd /ws/zl_robocup_sim && python3 tools/strategy/scenario.py tools/strategy/scenarios/keeper_clearance.yaml all \
+       --repeat 2 --record /ws/zl_robocup_sim/results/<dir>/clips --label nokick"
+   ```
+   Then `docker/sim.sh down` and the same for the next setup with its own `--brain-param-a` and `--label`.
+3. One video of 2 to 4 setups (panel order = `--setup` order):
+   ```bash
+   python3 tools/strategy/grid_compare.py results/<dir>/clips -o results/<dir>/keeper_compare.mp4 \
+       --scenarios tools/strategy/scenarios/keeper_clearance.yaml \
+       --setup nokick="A. No RL kick" --setup claim20="B. RL kick, claim 2.0 m" \
+       --title "Goalkeeper setups compared" --stats results/keeper_stats.json
+   ```
+   Each panel is labelled with what the keeper did (kicked / never left the arc / went for it, no kick), the clips are
+   frozen on their last frame so they end together, and the stats card closes the video. Without `--scenarios` the
+   scenarios are found from the clip names. A run missing in one setup is skipped with a warning.
+
 ## Comparing two keepers
 
 Run the same drill once per workspace, with different tags and otherwise identical options:
