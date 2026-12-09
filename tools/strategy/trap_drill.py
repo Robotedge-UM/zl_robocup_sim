@@ -70,6 +70,7 @@ PRE_ROLL_S = 0.8        # s on the trap policy with the ball still, before the r
 AFTER_S = 1.2           # s recorded after success / a fall
 TITLE = [""]
 BALL_NOTE = ["camera-FOV ball"]   # footer text for the ball source (--ball-note)
+LABEL = ["z01_trap v1.0"]         # footer text naming the policy (--label)
 DRILL_TEXT = {"A": "Drill A: ball rolled at the robot (training-like)",
               "B": "Drill B: forward pass from own half, robot at halfway line"}
 
@@ -369,7 +370,7 @@ def render_trial(r: dict, robot: str, out: Path, workspaces: Path, tmp: Path) ->
            + f"; turn to goal {r['turn_deg']} deg")
     parts = [f"drawtext={f}textfile='{txt('t', title)}':x=14:y=14:fontsize=30:{hl.BOX}:expansion=none",
              f"drawtext={f}textfile='{txt('s', sub)}':x=14:y=62:fontsize=24:{hl.BOX}:expansion=none",
-             f"drawtext={f}textfile='{txt('m', 'z01_trap v1.0 | zl_robot 1.2.28 robocup_sim | ' + BALL_NOTE[0] + ' | target: opponent goal (' + ('ahead' if r['drill'] == 'A' else 'right') + ')')}'"
+             f"drawtext={f}textfile='{txt('m', LABEL[0] + ' | zl_robot 1.2.28 robocup_sim | ' + BALL_NOTE[0] + ' | target: opponent goal (' + ('ahead' if r['drill'] == 'A' else 'right') + ')')}'"
              f":x=14:y=h-text_h-14:fontsize=22:{hl.BOX}:expansion=none"]
     tr = clip_t(r["wall_roll"])
     parts.append(f"drawtext={f}textfile='{txt('r', 'ball rolled')}':x=(w-text_w)/2:y=h-96:fontsize=28:{hl.BOX}:"
@@ -474,6 +475,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--robot", default="robot_05")
     ap.add_argument("--watch", type=float, default=WATCH_S)
     ap.add_argument("--ball-note", default=BALL_NOTE[0], help="footer text naming the ball source")
+    ap.add_argument("--label", default=LABEL[0], help="footer text naming the policy")
     ap.add_argument("--title", default="z01_trap v1.0 in Zoomlion robocup_sim", help="title card headline")
     ap.add_argument("--plan", action="store_true", help="print the trial plans and exit")
     ap.add_argument("--render-only", action="store_true")
@@ -482,6 +484,7 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     out = Path(args.out).resolve()
     BALL_NOTE[0] = args.ball_note
+    LABEL[0] = args.label
     TITLE[0] = args.title
     if args.plan:
         for d in args.drills:
