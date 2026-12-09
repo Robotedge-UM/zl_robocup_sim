@@ -8,8 +8,8 @@
 // 输出（域 10）：
 //   /soccer/ground_truth_pose/<robot>   Pose2D（brain GT；A 队 180° 翻转）
 //   /soccer/ground_truth_ball/<robot>   Point（brain GT；A 队 180° 翻转）
-//   /<robot>/perception/ball                    robot_interfaces/Ball（基座系）
-//   /<robot>/perception/target_point            Point（球在基座系）
+//   /<robot>/perception/ball                    robot_interfaces/Ball（地面系，见下）
+//   /<robot>/perception/target_point            Point（球在地面系，见下）
 //   /<robot>/perception/target_destination      Point（进攻球门在基座系）
 //   /<robot>/perception/target_goal_normal      Vector3（门外法线在基座系，从门内指向场内）
 //
@@ -17,7 +17,11 @@
 //   - 只依赖 nav_all + /sim/*，不依赖旧 bridge；
 //   - 任何输入超时/NaN 时跳过本周期输出，绝不发布 NaN；
 //   - GT 的 A 队翻转（x=-x,y=-y,theta=yaw+pi）与旧 brain_zl_bridge 一致；
-//   - 感知量用完整四元数 R(q)^T 转到基座系（与旧 kick_perception 同式）。
+//   - 球（perception/ball、target_point）按 robot_rl_manager 的约定发布在地面系：基座 xy 原点、只转偏航、
+//     去掉横滚/俯仰（z = 球心相对基座的高度）。完整姿态的基座系会把地上的球随躯干前倾往前推
+//     约 0.73*sin(pitch)（停球时 12-22 cm）。ball_frame:=base 恢复旧的基座系输出。视野判断仍在基座系里做。
+//   - 球门（target_destination、target_goal_normal）用完整四元数 R(q)^T 转到基座/躯干系（t4_kicking 的约定：
+//     适配器自己用 IMU 四元数做重力对齐）。
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -193,6 +197,8 @@ class SimRelayNode : public rclcpp::Node {
     goal_normal_outward_ = this->declare_parameter<bool>("goal_normal_outward", true);
     fov_h_deg_ = this->declare_parameter<double>("fov_h_deg", 89.0);
     fov_v_deg_ = this->declare_parameter<double>("fov_v_deg", 58.0);
+    // ground (robot_rl_manager contract: base xy origin, yaw only) | base (full attitude, the old output)
+    ball_frame_base_ = (this->declare_parameter<std::string>("ball_frame", "ground") == "base");
     yolo_ = (perception_source_ == "yolo");
     fov_ = (perception_source_ == "fov");
     if (perception_source_ != "gt" && !yolo_ && !fov_) {
@@ -369,18 +375,27 @@ class SimRelayNode : public rclcpp::Node {
           visible = InHeadFov(cam_rot, cam_pos, {bx, by, bz},
                               fov_h_deg_ * kPi / 180.0, fov_v_deg_ * kPi / 180.0);
         }
+        // output frame: ground (yaw only) unless ball_frame:=base; the FOV test above stays in the base frame
+        double ox = bx, oy = by, oz = bz;
+        if (!ball_frame_base_) {
+          const double dx = ball_.x - px, dy = ball_.y - py;
+          const double cy = std::cos(yaw), sy = std::sin(yaw);
+          ox = cy * dx + sy * dy;
+          oy = -sy * dx + cy * dy;
+          oz = ball_.z - pz;
+        }
         robot_interfaces::msg::Ball ball_msg;
         ball_msg.header.stamp = this->now();
-        ball_msg.header.frame_id = e->name + "/base";
-        ball_msg.x = visible ? bx : 0.0;
-        ball_msg.y = visible ? by : 0.0;
+        ball_msg.header.frame_id = e->name + (ball_frame_base_ ? "/base" : "/ground");
+        ball_msg.x = visible ? ox : 0.0;
+        ball_msg.y = visible ? oy : 0.0;
         ball_msg.confidence = visible ? 100.0 : 0.0;
         e->ball_pub->publish(ball_msg);
 
         geometry_msgs::msg::Point target_point;
-        target_point.x = visible ? bx : 0.0;
-        target_point.y = visible ? by : 0.0;
-        target_point.z = visible ? bz : 0.0;
+        target_point.x = visible ? ox : 0.0;
+        target_point.y = visible ? oy : 0.0;
+        target_point.z = visible ? oz : 0.0;
         e->target_point_pub->publish(target_point);
       }
 
@@ -421,6 +436,7 @@ class SimRelayNode : public rclcpp::Node {
   bool fov_{false};
   double fov_h_deg_{89.0};
   double fov_v_deg_{58.0};
+  bool ball_frame_base_{false};
   long tick_count_{0};
 
   std::vector<std::shared_ptr<RobotEntry>> robots_;

@@ -41,8 +41,8 @@
 |---|---|---|
 | `/soccer/ground_truth_pose/<r>` | geometry_msgs/Pose2D | A 队 180° 翻转；brain 直接消费 |
 | `/soccer/ground_truth_ball/<r>` | geometry_msgs/Point | 同上 |
-| `/<r>/perception/ball` | robot_interfaces/Ball | 基座系球 |
-| `/<r>/perception/target_point` | geometry_msgs/Point | 基座系球 |
+| `/<r>/perception/ball` | robot_interfaces/Ball | 地面系球（基座 xy 原点、只转偏航；robot_rl_manager 约定；`ball_frame:=base` 恢复完整姿态基座系） |
+| `/<r>/perception/target_point` | geometry_msgs/Point | 地面系球（同上） |
 | `/<r>/perception/target_destination` | geometry_msgs/Point | 基座系进攻球门 |
 | `/<r>/perception/target_goal_normal` | geometry_msgs/Vector3 | 基座系进攻球门的门外法线（= 进攻方向取反；zl_robot 约定，t4_kicking 破门方向 = -法线；`goal_normal_outward:=false` 恢复为进攻方向） |
 | `/<r>/perception/obstacles` | geometry_msgs/PoseArray | YOLO 对手/人（相机光学系；`--ball-source yolo`） |

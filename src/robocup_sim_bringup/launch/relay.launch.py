@@ -31,6 +31,10 @@ def generate_launch_description():
                         "(zl_robot convention); false = the attack direction itself"),
         DeclareLaunchArgument("fov_h_deg", default_value="89.0"),
         DeclareLaunchArgument("fov_v_deg", default_value="58.0"),
+        DeclareLaunchArgument(
+            "ball_frame", default_value="ground",
+            description="perception/ball and target_point: ground = robot_rl_manager contract (base xy "
+                        "origin, yaw only, roll/pitch removed); base = full-attitude base frame (old output)"),
         Node(
             package="robocup_sim_bridge",
             executable="sim_relay_node",
@@ -48,6 +52,7 @@ def generate_launch_description():
                     LaunchConfiguration("goal_normal_outward"), value_type=bool),
                 "fov_h_deg": LaunchConfiguration("fov_h_deg"),
                 "fov_v_deg": LaunchConfiguration("fov_v_deg"),
+                "ball_frame": LaunchConfiguration("ball_frame"),
             }],
         ),
     ])

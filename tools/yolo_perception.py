@@ -13,8 +13,10 @@ detector.  The vendor sim detector has Ball/Goalpost/Person/Opponent/...
 classes, so the same model can serve the ball and the opponent slots.
 
 Ball output contract (same as the relay):
-  /<robot>/perception/target_point   Point, base frame
-  /<robot>/perception/ball           robot_interfaces/Ball, base frame
+  /<robot>/perception/target_point   Point, ground frame
+  /<robot>/perception/ball           robot_interfaces/Ball, ground frame
+The ground frame is the robot_rl_manager contract: base xy origin, yaw only, roll and pitch removed. The
+base attitude comes from /<robot>/imu/nav_all; until the first message arrives the point stays in the base frame.
 Obstacles (optional):
   /<robot>/perception/obstacles      PoseArray, camera optical frame
 
@@ -53,6 +55,10 @@ try:  # optional: the sim always publishes joint_states, so this is the normal p
     from robot_interfaces.msg import JointStates
 except ImportError:  # pragma: no cover - only outside the ROS runtime
     JointStates = None
+try:  # base attitude, used to publish the ball in the ground frame
+    from yesense_interface.msg import NavAll
+except ImportError:  # pragma: no cover - only outside the ROS runtime
+    NavAll = None
 
 
 class Yolo:
@@ -210,6 +216,9 @@ class PerceptionNode(Node):
             states_qos = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST,
                                     reliability=ReliabilityPolicy.BEST_EFFORT)
             self.create_subscription(JointStates, states_topic, self.on_joint_states, states_qos)
+        self.level = None  # base -> ground rotation (roll and pitch only), from the IMU
+        if NavAll is not None:
+            self.create_subscription(NavAll, f"/{self.robot}/imu/nav_all", self.on_nav, 10)
 
         self.brain_pose = None
         if not self.observe:
@@ -246,6 +255,11 @@ class PerceptionNode(Node):
             np.array([msg.pose.position.x, msg.pose.position.y, msg.pose.position.z], float),
         )
 
+    def on_nav(self, msg):
+        q = msg.quat
+        r = quat_mat(q.q0, q.q1, q.q2, q.q3)
+        self.level = rot_z(-math.atan2(r[1, 0], r[0, 0])) @ r
+
     def on_joint_states(self, msg):
         for s in msg.states:
             if s.joint_name == self.yaw_joint:
@@ -274,7 +288,8 @@ class PerceptionNode(Node):
         if p_cam is None:
             return None
         r, t = self._camera_in_base()
-        return r @ p_cam + t
+        p = r @ p_cam + t
+        return self.level @ p if self.level is not None else p
 
     def publish_debug(self, msg: Image, bgr: np.ndarray, dets):
         """The robot's annotated debug frame: jpeg, header copied from the camera image."""
@@ -331,7 +346,7 @@ class PerceptionNode(Node):
             if p_base is not None:
                 ball = Ball()
                 ball.header.stamp = msg.header.stamp
-                ball.header.frame_id = self.robot + "/base"
+                ball.header.frame_id = self.robot + ("/ground" if self.level is not None else "/base")
                 ball.x = float(p_base[0])
                 ball.y = float(p_base[1])
                 ball.confidence = float(best[4] * 100.0)
