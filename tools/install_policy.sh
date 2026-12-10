@@ -19,9 +19,14 @@ put() { rm -f "$2"; cp "$1" "$2"; }   # replace, never write through a hard link
 put "$src/$name.onnx" "$share/model/$name.onnx"
 put "$src/$name.yaml" "$share/config/$name.yaml"
 put "$src/$name.py" "$pkg/policy/adapters/$name.py"
-row="$(grep -m1 "^$name," "$src/MODEL.md")" || { echo "no registry row for $name in MODEL.md" >&2; exit 1; }
 csv="$rt/config/humanoid/rl_models.csv"
-{ grep -v "^$name," "$csv"; echo "$row"; } > "$csv.new"; rm -f "$csv"; mv "$csv.new" "$csv"
+# extra model names sharing the onnx / adapter (e.g. z01_shot next to z01_pass): one more <alias>.yaml + MODEL.md row each
+for y in "$src"/*.yaml; do
+  m="$(basename "$y" .yaml)"
+  [[ "$m" == "$name" ]] || put "$y" "$share/config/$m.yaml"
+  row="$(grep -m1 "^$m," "$src/MODEL.md")" || { echo "no registry row for $m in MODEL.md" >&2; exit 1; }
+  { grep -v "^$m," "$csv"; echo "$row"; } > "$csv.new"; rm -f "$csv"; mv "$csv.new" "$csv"
+done
 if [[ "$hub" == --hub ]]; then
   y="$rt/config/humanoid/rl_models.yaml"
   python3 - "$y" "$name" <<'PY'

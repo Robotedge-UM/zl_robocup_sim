@@ -53,6 +53,7 @@ RECV_S = 12.0       # s for R2 to get the ball settled after the kick
 SHOT_S = 6.0
 REACH_D = 1.0
 AFTER_S = 1.5
+TRIAL_CAP_S = 60.0
 LABEL = ["z01_pass (P16) + z01_trap v1.1"]
 BALL_NOTE = ["camera-FOV ball"]
 TITLE = ["Pass -> trap -> shot in Zoomlion robocup_sim"]
@@ -93,14 +94,30 @@ class Ball:
         return (x1 - x0) / dt, (y1 - y0) / dt
 
 
+def revive(rig, wait_s: float = 10.0) -> None:
+    """A robot still down (the runtime's fall recovery has not got it up within ``wait_s``): the standup tool's
+    ready -> reload -> walk sequence (``robocup_sim standup``), which policy_showcase.Rig.ensure_standing only runs when the
+    robot has left RL_ACTIVE; a robot stuck in z01_amp_recovery on the ground stays RL_ACTIVE."""
+    end = time.monotonic() + wait_s
+    while time.monotonic() < end:
+        rig.spin(0.2)
+        if (rig.st["alt"] or 0.0) >= td.FALL_ALT:
+            return
+    sys.path.insert(0, str(ROOT / "tools"))
+    import standup
+    print(f"[pass] {rig.robot} is down (alt {rig.st['alt']}): standup", flush=True)
+    sn = standup.Standup([rig.robot], 0.5, 40.0)
+    while sn.tick():
+        rig.rclpy.spin_once(sn, timeout_sec=0.2)
+        time.sleep(0.1)
+    sn.destroy_node()
+
+
 def drive_trial(r1, r2, plan: dict, models: dict, work: Path) -> dict:
     from geometry_msgs.msg import Point
-    from rclpy.qos import QoSProfile, ReliabilityPolicy
     name = f"t{plan['n']:02d}"
     state_dir = work / f"{name}.state"
     ball = Ball()
-    sub = r1.node.create_subscription(Point, "/sim/ball_pose", lambda m: ball.add(time.monotonic(), m.x, m.y),
-                                      QoSProfile(depth=50, reliability=ReliabilityPolicy.RELIABLE))
     pub_tgt = r1.node.create_publisher(Point, f"/sim/target_override/{r1.robot}", 10)
     spin = lambda s: (r1.spin(s / 2), r2.spin(s / 2))  # noqa: E731
     ev: dict = {}
@@ -108,6 +125,7 @@ def drive_trial(r1, r2, plan: dict, models: dict, work: Path) -> dict:
     try:
         print(f"[pass] {name}: placing {plan}", flush=True)
         for rig in (r1, r2):
+            revive(rig)
             rig.ensure_standing(HOME)
         r2.place(plan["r2"], tuple(plan["ball"]))
         r1.place(plan["r1"], tuple(plan["ball"]))
@@ -140,7 +158,12 @@ def drive_trial(r1, r2, plan: dict, models: dict, work: Path) -> dict:
             now = time.monotonic()
             if stop_at is not None and now >= stop_at:
                 break
+            if now - t0 > TRIAL_CAP_S:   # never hang on a stalled sim / lost topic
+                ev.setdefault("end", "stalled")
+                break
             spin(0.02)
+            if r1.st["ball"] is not None:   # the rig's persistent /sim/ball_pose subscription
+                ball.add(time.monotonic(), *r1.st["ball"])
             if phase in ("pass", "wait"):
                 pub_tgt.publish(tgt)
             b, p1, p2 = ball.xy, r1.st["pose"], r2.st["pose"]
@@ -213,7 +236,6 @@ def drive_trial(r1, r2, plan: dict, models: dict, work: Path) -> dict:
               f"handoff {ev.get('handoff')} fell {fell}", flush=True)
         return res
     finally:
-        r1.node.destroy_subscription(sub)
         r1.node.destroy_publisher(pub_tgt)
         for rig in (r1, r2):
             try:
@@ -259,7 +281,7 @@ def drive(args, out: Path) -> int:
 
 # ---- rendering (host) -------------------------------------------------------------------------------------------------
 VERDICT_TEXT = {"goal": "GOAL", "wide": "SHOT WIDE", "out": "BALL OUT", "shot_short": "SHOT TOO SOFT", "no_trap": "NOT CONTROLLED",
-                "no_pass": "NO PASS", "r2_fell": "RECEIVER FELL", "error": "ERROR"}
+                "no_pass": "NO PASS", "r2_fell": "RECEIVER FELL", "stalled": "STALLED", "error": "ERROR"}
 
 
 def load_trials(out: Path) -> list[dict]:
@@ -408,7 +430,9 @@ def main(argv: list[str] | None = None) -> int:
         if not td.ros_env_ok():
             if os.environ.get("TRAP_DRILL_REEXEC"):
                 raise SystemExit("ROS environment missing even after re-exec")
-            td.reexec_with_ros(argv)
+            import scenario
+            cmd = scenario.run_env(10) + "exec python3 " + " ".join(shlex.quote(a) for a in [str(Path(__file__).resolve())] + argv)
+            os.execvpe("bash", ["bash", "-c", cmd], {**os.environ, "TRAP_DRILL_REEXEC": "1"})
         return drive(args, out)
     workspaces = ba.workspaces_root()
     cout = ba.container_path(out, workspaces)
