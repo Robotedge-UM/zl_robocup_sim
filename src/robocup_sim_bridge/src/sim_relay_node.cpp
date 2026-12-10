@@ -4,6 +4,8 @@
 //   /<robot>/imu/nav_all          基座位姿（仿真世界系 x/y/z + quat w,x,y,z）
 //   /sim/ball_pose                球心世界坐标
 //   /sim/goal_team_a|b            A/B 进攻球门世界坐标
+//   /sim/target_override/<robot>  Point（可选，世界系）：在 goal_timeout_sec 内收到时替代该机器人的 target_destination
+//                                 （如传球训练：传球者的目标 = 队友位置）；球门法线不变
 //
 // 输出（域 10）：
 //   /soccer/ground_truth_pose/<robot>   Pose2D（brain GT；A 队 180° 翻转）
@@ -174,6 +176,9 @@ struct RobotEntry {
   double nav_stamp_sec{0.0};
   double head_yaw{0.0};
   double head_pitch{0.0};
+  geometry_msgs::msg::Point target_override;
+  double target_override_stamp_sec{-1.0};
+  rclcpp::Subscription<geometry_msgs::msg::Point>::SharedPtr target_override_sub;
 
   rclcpp::Publisher<geometry_msgs::msg::Pose2D>::SharedPtr gt_pose_pub;
   rclcpp::Publisher<geometry_msgs::msg::Point>::SharedPtr gt_ball_pub;
@@ -235,6 +240,13 @@ class SimRelayNode : public rclcpp::Node {
           "/" + entry->name + "/perception/target_destination", 10);
       entry->goal_normal_pub = this->create_publisher<geometry_msgs::msg::Vector3>(
           "/" + entry->name + "/perception/target_goal_normal", 10);
+      RobotEntry* raw = entry.get();
+      entry->target_override_sub = this->create_subscription<geometry_msgs::msg::Point>(
+          "/sim/target_override/" + entry->name, rclcpp::QoS(10),
+          [this, raw](const geometry_msgs::msg::Point::SharedPtr msg) {
+            raw->target_override = *msg;
+            raw->target_override_stamp_sec = this->now().seconds();
+          });
     }
 
     // nav_all：200 Hz，best_effort（与 sim / zl 契约一致）。
@@ -399,7 +411,11 @@ class SimRelayNode : public rclcpp::Node {
         e->target_point_pub->publish(target_point);
       }
 
-      WorldToBase(rot, p_world, goal.x, goal.y, goal.z, &bx, &by, &bz);
+      const bool override_ok = e->target_override_stamp_sec >= 0.0 &&
+                               (now - e->target_override_stamp_sec) <= goal_timeout_sec_ &&
+                               std::isfinite(e->target_override.x) && std::isfinite(e->target_override.y);
+      const auto& dest = override_ok ? e->target_override : goal;
+      WorldToBase(rot, p_world, dest.x, dest.y, dest.z, &bx, &by, &bz);
       geometry_msgs::msg::Point target_dest;
       target_dest.x = bx;
       target_dest.y = by;
