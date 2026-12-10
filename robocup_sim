@@ -680,9 +680,11 @@ def role_match(args, run_dir, pids, xml, host, robots, inv, roster) -> None:
         match_ip = host_cfg.get("address", "127.0.0.1")
         match_cfg = roster.get("match") or {}
         per_team = int(match_cfg.get("players_per_team", 3))
+        # the repo's built-in node decodes HL v12; the brain workspace's own node decodes v20
+        gc_version = 12 if overlay is None else 20
         cmd = (f"python3 {shlex.quote(str(ui))} --target {match_ip} "
                f"--team-id {team_ids[our]} --opponent-team-id {team_ids[opp]} "
-               f"--players-per-team {per_team}")
+               f"--players-per-team {per_team} --gc-version {gc_version}")
         spawn(pids, "referee_ui", ["bash", "-c", f"exec {cmd}"],
               run_dir / "logs/referee_ui.log", os.environ.copy())
 
