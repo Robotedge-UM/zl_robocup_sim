@@ -219,7 +219,7 @@ def drive_trial(r1, r2, plan: dict, models: dict, work: Path) -> dict:
                     ev["end"] = "out"
                     stop_at = now + AFTER_S
                 elif now - t_phase > SHOT_S or "r2_fell" in ev:
-                    ev["end"] = "r2_fell" if "r2_fell" in ev else "shot_short"
+                    ev["end"] = "r2_fell" if "r2_fell" in ev else "mis_hit"  # no shot reached the goal line in SHOT_S: the strike missed or only nudged the ball (overstep), not a power problem
                     stop_at = now + AFTER_S
             if now >= next_row:
                 tl.append({"t": round(now - t0, 2), "phase": phase, "ball": [round(b[0], 2), round(b[1], 2)], "speed": round(sp, 2),
@@ -280,7 +280,7 @@ def drive(args, out: Path) -> int:
 
 
 # ---- rendering (host) -------------------------------------------------------------------------------------------------
-VERDICT_TEXT = {"goal": "GOAL", "wide": "SHOT WIDE", "out": "BALL OUT", "shot_short": "SHOT TOO SOFT", "no_trap": "NOT CONTROLLED",
+VERDICT_TEXT = {"goal": "GOAL", "wide": "SHOT WIDE", "out": "BALL OUT", "mis_hit": "MIS-HIT", "shot_short": "MIS-HIT", "no_trap": "NOT CONTROLLED",
                 "no_pass": "NO PASS", "r2_fell": "RECEIVER FELL", "stalled": "STALLED", "error": "ERROR"}
 
 
