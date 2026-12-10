@@ -164,6 +164,7 @@
     <span class="chip" id="chip-robots"><i></i>机器人在线 <b id="v-robots">--</b></span>
     <span class="chip" id="chip-poses"><i></i>位置 <b id="v-poses">--</b></span>
     <span class="chip">UDP <b id="v-target">--</b></span>
+    <span class="chip">GC <b id="v-proto">--</b></span>
   </div>
 </header>
 
@@ -476,6 +477,13 @@ function buildStatic() {
     b.onclick = () => post({cmd: "patch", patch: {secondary_sub: v}}, "fk-msg");
     subBox.appendChild(b);
   });
+  // 手动放行（v20：把手动设定的任意球置入 RELEASED，发球方可踢）
+  const rel = document.createElement("button");
+  rel.id = "fk-release";
+  rel.textContent = "RELEASED";
+  rel.title = "放行（仅 GC v20）：PLAYING 且 setPlay 仍置位，球被踢动或超时后结束";
+  rel.onclick = () => post({cmd: "release_freekick"}, "fk-msg");
+  subBox.appendChild(rel);
   // 按钮绑定
   $("secs-apply").onclick = () => post({cmd: "patch", patch: {secs_remaining: Number($("secs").value)}});
   document.querySelectorAll("button[data-secs]").forEach((b) => {
@@ -593,6 +601,10 @@ function render() {
     stage += "，推进完成后清空";
   } else if (S.goal_restart_stage !== null && S.goal_restart_stage !== undefined) {
     stage = "进球重开仪式进行中：stage " + S.goal_restart_stage + "（READY→SET→PLAYING）";
+  } else if (S.secondary_state >= 4 && S.freekick_released) {
+    stage = "判罚中：" + (SEC2_LABELS[S.secondary_state] || "?") + " · " +
+      (S.kick_off_team === S.team_id ? "我方" : "对手") + "发球 · 子状态 RELEASED" +
+      "（放行，发球方可踢；球被踢动或超时后自动结束）";
   } else if (S.secondary_state >= 4) {
     stage = "判罚中：" + (SEC2_LABELS[S.secondary_state] || "?") + " · " +
       (S.kick_off_team === S.team_id ? "我方" : "对手") + "发球 · 子状态 " +
@@ -608,11 +620,17 @@ function render() {
     toggleCls(b, "live", penLive && Number(b.dataset.fk) === S.secondary_state
                         && S.kick_off_team === teamId);
   });
-  document.querySelectorAll("#sub-btns button").forEach((b) => {
-    toggleCls(b, "active", penLive && Number(b.dataset.sub) === S.secondary_sub);
-    const dis = !penLive || autoLive;      // 外部自动时序在跑时禁用手动推进
+  const released = !!S.freekick_released;
+  document.querySelectorAll("#sub-btns button[data-sub]").forEach((b) => {
+    toggleCls(b, "active", penLive && !released && Number(b.dataset.sub) === S.secondary_sub);
+    const dis = !penLive || autoLive || released;   // 自动时序在跑 / 已放行时禁用手动推进
     if (b.disabled !== dis) b.disabled = dis;
   });
+  const relBtn = $("fk-release");
+  toggleCls(relBtn, "active", penLive && released);
+  const relDis = !penLive || autoLive || released || S.protocol_version !== 20;
+  if (relBtn.disabled !== relDis) relBtn.disabled = relDis;
+  setText("v-proto", "v" + S.protocol_version);
   if ($("fk-end").disabled !== !penLive) $("fk-end").disabled = !penLive;
 
   // 比分

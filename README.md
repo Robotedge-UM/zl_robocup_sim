@@ -456,13 +456,14 @@ ROS_DOMAIN_ID=10 python3 tools/match_manager.py \
   --robots robot_01 robot_02 robot_03 \
   --team-map robot_01:A robot_02:A robot_03:A --our-side a \
   --referee-url http://127.0.0.1:8090
-# 裁判 Web UI：不依赖 ROS，页面 :8090
-python3 referee_ui/app/gc_ui.py --target 127.0.0.1 \
+# 裁判 Web UI：不依赖 ROS，页面 :8090（目标是上面内置 HL v12 节点，故 --gc-version 12；
+# 对接 brain 自带的 v20 接收节点时去掉该参数，默认 v20）
+python3 referee_ui/app/gc_ui.py --target 127.0.0.1 --gc-version 12 \
   --team-id 29 --opponent-team-id 30 --players-per-team 3
 ```
 
 `--role sim` 默认顺带启动 match，`--no-match` 可关闭；`tools/match_manager.py` /
-`referee_ui/app/gc_ui.py` 不存在时对应进程会被跳过。
+`referee_ui/app/gc_ui.py` 不存在时对应进程会被跳过。裁判面板默认发送 GameController v20（`--gc-version 12` 用于旧的 HL v12 接收节点；`robocup_sim up` 在用内置 HL v12 节点时自动传 12）。
 
 ### `up --role brain`
 
