@@ -72,7 +72,8 @@ TITLE = [""]
 BALL_NOTE = ["camera-FOV ball"]   # footer text for the ball source (--ball-note)
 LABEL = ["z01_trap v1.0"]         # footer text naming the policy (--label)
 DRILL_TEXT = {"A": "Drill A: ball rolled at the robot (training-like)",
-              "B": "Drill B: forward pass from own half, robot at halfway line"}
+              "B": "Drill B: forward pass from own half, robot at halfway line",
+              "W": "Drill W: wide ball path, passing 1-3 m to the side"}
 
 
 def wrap(a: float) -> float:
@@ -98,6 +99,12 @@ def plan_trial(drill: str, n: int, seed: int) -> dict:
             dist = rng.uniform(3.0, 6.0)
             miss = rng.uniform(-0.6, 0.6)
             face_err = math.radians(rng.uniform(-15, 15))
+        elif drill == "W":  # wide ball paths: the ball passes 1-3 m to one side (the robot must move across to intercept)
+            rx, ry = rng.uniform(-1.0, 4.0), rng.uniform(-2.0, 2.0)
+            come = rng.uniform(-math.pi, math.pi)
+            dist = rng.uniform(5.0, 8.0)
+            miss = rng.choice((-1.0, 1.0)) * rng.uniform(1.0, 3.0)
+            face_err = math.radians(rng.uniform(-15, 15))
         else:
             rx, ry = rng.uniform(-0.5, 1.0), rng.uniform(-1.5, 1.5)
             dist = rng.uniform(5.0, 7.0)
@@ -109,7 +116,7 @@ def plan_trial(drill: str, n: int, seed: int) -> dict:
             continue
         # aim: at the robot, offset sideways by `miss`; drill B: +-10 deg off the line to the robot
         aim = math.atan2(ry - by, rx - bx)
-        if drill == "A":
+        if drill in ("A", "W"):
             aim += math.atan2(miss, dist)
         else:
             aim += math.radians(rng.uniform(-10, 10))
@@ -351,7 +358,7 @@ def render_trial(r: dict, robot: str, out: Path, workspaces: Path, tmp: Path) ->
     # goal from high up (the ball can come from any side), drill B is side-on (pass from the left, goal on the right)
     rx, ry, _ = r["robot"]
     g = math.degrees(math.atan2(GOAL[1] - ry, GOAL[0] - rx))
-    cam = ({"distance": 7.0, "azimuth": g, "elevation": -48.0} if r["drill"] == "A"
+    cam = ({"distance": 7.0, "azimuth": g, "elevation": -48.0} if r["drill"] in ("A", "W")
            else {"distance": 7.5, "azimuth": g + 90.0, "elevation": -30.0})
     shots = [{"t0": round(t0, 3), "t1": round(t1, 3), "speed": 1.0, "camera": {"type": "track", "body": robot, **cam}}]
     sf = work / f"{r['name']}.shots.json"
@@ -366,7 +373,7 @@ def render_trial(r: dict, robot: str, out: Path, workspaces: Path, tmp: Path) ->
     clip_t = lambda wall: sl.sim_of_wall(wall) - t0
     title = f"{DRILL_TEXT[r['drill']]}  -  trial {r['n']}"
     sub = (f"ball {r['dist']:.1f} m away, arrives ~{r['arrive']:.1f} m/s"
-           + (f", aimed {r['miss']:+.1f} m off" if r["drill"] == "A" else "")
+           + (f", aimed {r['miss']:+.1f} m off" if r["drill"] in ("A", "W") else "")
            + f"; turn to goal {r['turn_deg']} deg")
     parts = [f"drawtext={f}textfile='{txt('t', title)}':x=14:y=14:fontsize=30:{hl.BOX}:expansion=none",
              f"drawtext={f}textfile='{txt('s', sub)}':x=14:y=62:fontsize=24:{hl.BOX}:expansion=none",
