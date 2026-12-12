@@ -78,9 +78,10 @@ TRAP_LABEL = "z01_trap v1.2"
 CONDS = ("off", "on")
 COND_TEXT = {"off": "trap OFF (normal keeper)", "on": f"trap ON ({TRAP_LABEL})"}
 OUTCOME_TEXT = {"goal": "GOAL", "saved-deflected": "SAVED (deflected)", "trapped-controlled": "TRAPPED (controlled)",
-                "missed-wide": "MISSED (wide / short)", "trap-uncontrolled": "TRAP RAN, NOT CONTROLLED",
+                "missed-wide": "MISSED (wide / short)", "deflected-out": "DEFLECTED OUT (wide of the posts)", "trap-uncontrolled": "TRAP RAN, NOT CONTROLLED",
                 "error": "ERROR"}
-GOOD = ("saved-deflected", "trapped-controlled")
+GOOD = ("saved-deflected", "trapped-controlled", "deflected-out")
+GOAL_CENTRE = (GOAL_X, 0.0)
 COOLDOWN_S = 2.0                      # strategy.gk_trap_cooldown_s default
 CONTROLLED_SPEED, CONTROLLED_DIST = 0.8, 1.5
 LOC_FRESH_S = 0.3                     # a brain pose older than this is not compared
@@ -134,10 +135,13 @@ def grade(samples: list[dict]) -> dict:
     rel = keeper_rel(ref["bx"], ref["by"], ref["kx"], ref["ky"], ref["kth"])
     controlled = t_on is not None and ref["bspeed"] < CONTROLLED_SPEED and rel["dist"] < CONTROLLED_DIST
     last = samples[-1]
+    touched = t_defl is not None or (t_on is not None and kmin < 0.6)
     if t_goal is not None:
         outcome, detail = "goal", f"crossed the line at {t_goal:.2f} s"
     elif controlled:
         outcome, detail = "trapped-controlled", "ball slow and close at the end of the trap"
+    elif t_wide is not None and touched:
+        outcome, detail = "deflected-out", f"keeper touched it, it crossed the line outside the posts at {t_wide:.2f} s"
     elif t_on is not None:
         outcome, detail = "trap-uncontrolled", "trap ran, ball not stopped within reach"
     elif t_defl is not None:
@@ -146,7 +150,11 @@ def grade(samples: list[dict]) -> dict:
         outcome, detail = "missed-wide", "crossed the goal line outside the posts"
     else:
         outcome, detail = "missed-wide", "stopped short / never reached the line"
-    return {"outcome": outcome, "detail": detail, "t_goal": t_goal, "t_deflect": t_defl, "t_trap_on": t_on,
+    kd = [math.hypot(s["kx"] - GOAL_CENTRE[0], s["ky"] - GOAL_CENTRE[1]) for s in samples]
+    at5 = next((d for s, d in zip(samples, kd) if s["t"] >= 5.0), None)
+    return {"outcome": outcome, "detail": detail, "t_goal": t_goal, "t_wide": t_wide, "t_deflect": t_defl,
+            "keeper_goal_dist_max": round(max(kd), 2), "keeper_goal_dist_end": round(kd[-1], 2),
+            "keeper_goal_dist_t5": None if at5 is None else round(at5, 2), "t_trap_on": t_on,
             "t_trap_off": t_off, "trap_ran": t_on is not None, "keeper_min_dist": round(kmin, 2),
             "ref": {"t": round(ref["t"], 2), "speed": round(ref["bspeed"], 2), **{k: round(v, 2) for k, v in rel.items()}},
             "final_ball": [round(last["bx"], 2), round(last["by"], 2)], "final_speed": round(last["bspeed"], 2),
@@ -341,6 +349,14 @@ def brain_log_events(robot: str, wall0: float, wall1: float) -> list[tuple[float
     return out
 
 
+def release_reason(tl: dict, g: dict) -> str | None:
+    """How the trap session ended: the brain's early-release line (intercepted / left arc), else the policy ended by
+    itself, else it was still running when the watch ended (timeout). None when the trap never ran."""
+    if not g.get("trap_ran"):
+        return None
+    return tl.get("release") or ("policy ended" if g.get("t_trap_off") is not None else "timeout")
+
+
 def trap_loc(events: list) -> dict:
     """What the brain's keeper/trap_loc lines say: marker fixes while the policy ran, the pose jump after hand-back."""
     out: dict = {}
@@ -348,6 +364,10 @@ def trap_loc(events: list) -> dict:
         m = re.search(r"start trap rc=\d+ ball range=([\d.]+)", text)
         if path == "keeper/trap" and m and "start_range_m" not in out:
             out["start_range_m"] = float(m.group(1))
+        if path == "keeper/trap" and text.startswith("release: intercepted") and "release" not in out:
+            out["release"] = "intercepted"
+        if path == "keeper/trap" and text.startswith("release: left arc") and "release" not in out:
+            out["release"] = "left arc"
         if path != "keeper/trap_loc":
             continue
         m = re.search(r"fixes_in_trap=(\d+)", text)
@@ -398,6 +418,8 @@ def shot_plan(seed: int, n: int, speed_spec: str, geometry: str = "keeper", orig
 class Drill:
     def __init__(self, rig, brain: Brain, a):
         self.rig, self.brain, self.a = rig, brain, a
+        self.range_cfg: float | None = None     # strategy.gk_trap_max_range_m as the brain reports it
+        self.enable_cfg: bool | None = None     # strategy.gk_trap_enable as the brain reports it
         from geometry_msgs.msg import Point, Pose2D, Vector3
         self.P = (Point, Pose2D, Vector3)
         self.pub_keeper = rig.pub_pose
@@ -559,7 +581,10 @@ class Drill:
             res = {"name": name, "cond": cond, "n": plan["n"], "shots": total, **{k: plan[k] for k in
                    ("geometry", "side", "x", "y", "target_y", "speed")}, "corner": plan.get("corner"),
                    "direction_deg": round(math.degrees(d), 1), "from_keeper_m": round(math.hypot(bx - KEEPER_HOME[0], by - KEEPER_HOME[1]), 2),
-                   **g, "loc": loc, "decisions": info["decisions"], "trap_range": a.trap_range, "events": events[:40], "trap_loc": trap_loc(events),
+                   **g, "loc": loc, "decisions": info["decisions"], "trap_range": self.range_cfg, "enable_cfg": self.enable_cfg, "on_note": a.on_note if cond == "on" else None, "events": events[:40],
+                   "trap_loc": trap_loc(events), "release": release_reason(trap_loc(events), g),
+                   "trap_duration_s": (None if g.get("t_trap_on") is None else round(
+                       (g["t_trap_off"] if g.get("t_trap_off") is not None else samples[-1]["t"]) - g["t_trap_on"], 2)),
                    "fixes": info["fixes"], "fix_tries": info["fix_tries"], "fell": any(
                        (r["alt"] is not None and r["alt"] < FALL_ALT) or r["model"] == RECOVERY for r in samples),
                    "wall_log": wall_log, "wall_shot": wall_shot, "wall_end": wall_end, "state_dir": f"{name}.state",
@@ -602,6 +627,7 @@ def drive(a, out: Path) -> int:
             print(f"[ktd] {PARAM}={want}: brain reports '{got}'", flush=True)
             if ("True" if want else "False") not in got:
                 raise SystemExit(f"could not set {PARAM}={want} (brain says '{got}')")
+            drill.enable_cfg = "True" in got
             if want and a.trap_range is not None:
                 if orig_range is None:
                     orig_range = brain.get_named(RANGE_PARAM)
@@ -609,6 +635,9 @@ def drive(a, out: Path) -> int:
                 print(f"[ktd] {RANGE_PARAM}={a.trap_range:g} (was '{orig_range}'): brain reports '{got}'", flush=True)
                 if abs(float(got.split(":")[-1]) - a.trap_range) > 1e-6:
                     raise SystemExit(f"could not set {RANGE_PARAM}={a.trap_range} (brain says '{got}')")
+            rng = brain.get_named(RANGE_PARAM)
+            drill.range_cfg = float(rng.split(":")[-1])
+            print(f"[ktd] {cond}: {PARAM}={drill.enable_cfg}, {RANGE_PARAM}={drill.range_cfg:g} (read back)", flush=True)
             for n in range(1, a.shots + 1):
                 name = f"{cond}{n:02d}"
                 if name in done:
@@ -689,7 +718,82 @@ def summary_lines(trials: list[dict]) -> list[str]:
     return out
 
 
-def summary_md(trials: list[dict], a) -> str:
+def kd_metrics(r: dict) -> tuple[float, float, float | None] | None:
+    """Keeper's distance from the goal centre (m): max over the trial, at its end, at 5 s after the shot. Uses the
+    recorded metrics, else the 10 Hz timeline of an older run; None when neither exists."""
+    if r.get("keeper_goal_dist_max") is not None:
+        return r["keeper_goal_dist_max"], r["keeper_goal_dist_end"], r.get("keeper_goal_dist_t5")
+    tl = r.get("timeline") or []
+    if not tl:
+        return None
+    kd = [math.hypot(x["kx"] - GOAL_CENTRE[0], x["ky"] - GOAL_CENTRE[1]) for x in tl]
+    at5 = next((d for x, d in zip(tl, kd) if x["t"] >= 5.0), None)
+    return round(max(kd), 2), round(kd[-1], 2), None if at5 is None else round(at5, 2)
+
+
+def trap_duration(r: dict) -> float | None:
+    if r.get("trap_duration_s") is not None:
+        return r["trap_duration_s"]
+    if r.get("t_trap_on") is not None and r.get("t_trap_off") is not None:
+        return round(r["t_trap_off"] - r["t_trap_on"], 2)
+    return None
+
+
+def compare_lines(trials: list[dict], prev: list[dict] | None, a) -> list[str]:
+    """Per-shot OFF / ON / previous-ON table and the totals: outcome, trap release, duration, keeper distance from goal."""
+    cells = lambda m: "n/a" if m is None else f"{m[0]:.2f} / {m[1]:.2f}"
+    byn: dict[int, dict[str, dict]] = {}
+    for r in trials:
+        byn.setdefault(r["n"], {})[r["cond"]] = r
+    pv = {r["n"]: r for r in (prev or []) if r["cond"] == "on"}
+    pl = getattr(a, "compare_label", "previous ON")
+    head = ["| # | origin / corner | OFF | OFF keeper from goal (max / end m) | ON | release | trap on (s) / range (m) | duration (s) | "
+            "ON keeper from goal (max / end m) |"]
+    sep = ["|---|---|---|---|---|---|---|---|---|"]
+    if prev:
+        head[0] += f" {pl} | {pl} duration (s) | {pl} keeper from goal (max / end m) |"
+        sep[0] += "---|---|---|"
+    out = ["", "## Comparison per shot: OFF / ON / " + (pl if prev else "-"), ""] + head + sep
+    for n in sorted(byn):
+        off, on = byn[n].get("off", {}), byn[n].get("on", {})
+        r0 = on or off
+        org = f"y {r0.get('y'):+.1f}, {r0.get('corner')}" if r0.get("geometry") == "halfline" else str(r0.get("side"))
+        tl = on.get("trap_loc") or {}
+        row = (f"| {n} | {org} | {off.get('outcome', '-')} | {cells(kd_metrics(off)) if off else '-'} | {on.get('outcome', '-')} | "
+               f"{on.get('release') or '-'} | {on.get('t_trap_on', '-') if on.get('t_trap_on') is not None else '-'} / "
+               f"{tl.get('start_range_m', '-')} | {trap_duration(on) if trap_duration(on) is not None else '-'} | "
+               f"{cells(kd_metrics(on)) if on else '-'} |")
+        if prev:
+            q = pv.get(n)
+            if q:
+                d = trap_duration(q)
+                row += f" {q.get('outcome', '-')} | {d if d is not None else '-'} | {cells(kd_metrics(q))} |"
+            else:
+                row += " - | - | n/a |"
+        out.append(row)
+    out += ["", "### Totals", "", "| | goals against | trapped-controlled | deflected-out | saved-deflected | trap-uncontrolled | missed-wide | "
+            "mean trap duration (s) | mean keeper from goal: max / end (m) |", "|---|---|---|---|---|---|---|---|---|"]
+    groups = [("OFF", [r for r in trials if r["cond"] == "off"]), ("ON (this run)", [r for r in trials if r["cond"] == "on"])]
+    if prev:
+        groups.append((pl, [r for r in prev if r["cond"] == "on"]))
+    for lab, rows in groups:
+        rows = [r for r in rows if r.get("outcome") != "error"]
+        cnt = lambda k: sum(r["outcome"] == k for r in rows)
+        dur = [d for d in (trap_duration(r) for r in rows) if d is not None]
+        km = [m for m in (kd_metrics(r) for r in rows) if m]
+        d_txt = f"{statistics.fmean(dur):.2f}" if dur else "-"
+        k_txt = f"{statistics.fmean(m[0] for m in km):.2f} / {statistics.fmean(m[1] for m in km):.2f}" if km else "n/a"
+        out.append(f"| {lab} | {cnt('goal')}/{len(rows)} | {cnt('trapped-controlled')} | {cnt('deflected-out')} | "
+                   f"{cnt('saved-deflected')} | {cnt('trap-uncontrolled')} | {cnt('missed-wide')} | {d_txt} | {k_txt} |")
+    on = [r for r in trials if r["cond"] == "on" and r.get("trap_ran")]
+    rel: dict[str, int] = {}
+    for r in on:
+        rel[r.get("release") or "?"] = rel.get(r.get("release") or "?", 0) + 1
+    out += ["", f"Release reasons (this run, ON): " + (", ".join(f"{k} {v}" for k, v in sorted(rel.items())) or "-"), ""]
+    return out
+
+
+def summary_md(trials: list[dict], a, prev: list[dict] | None = None) -> str:
     byn: dict[int, dict[str, dict]] = {}
     for r in trials:
         byn.setdefault(r["n"], {})[r["cond"]] = r
@@ -697,8 +801,11 @@ def summary_md(trials: list[dict], a) -> str:
            f"{a.shots} seeded shots (seed {a.seed}, speed {a.speed} m/s), one Z01 keeper ({a.robot}), brain "
            f"`{Path(a.brain_ws).name}`, `{PARAM}` false then true at runtime. Same shot n in both conditions.", ""]
     if a.trap_range is not None:
-        out += [f"`{RANGE_PARAM}` set to {a.trap_range:g} m at runtime for the trap-ON block (config value 4.0, restored afterwards), "
+        out += [f"`{RANGE_PARAM}` set to {a.trap_range:g} m at runtime for the trap-ON block (restored afterwards), "
                 f"read back from the brain.", ""]
+    elif getattr(a, "range_read", None) is not None:
+        out += [f"`{PARAM}` set explicitly (false for OFF, true for ON) and read back; `{RANGE_PARAM}` is the brain's own value, "
+                f"read back: {a.range_read:g} m.", ""]
     out += [f"- {s.strip()}" if not s.startswith("   ") else f"  - {s.strip()}" for s in summary_lines(trials)]
     if trials and trials[0].get("geometry") == "halfline":
         out += ["", f"Half-line geometry: {a.origins} origins on the halfway line (x = 0), y from {halfline_origins(a.origins)[0]:+.1f} to "
@@ -719,6 +826,7 @@ def summary_md(trials: list[dict], a) -> str:
                    f"{on.get('t_trap_on') if on.get('t_trap_on') is not None else '-'} | "
                    f"{(on.get('trap_loc') or {}).get('start_range_m', '-')} | {refs} | "
                    f"{' > '.join(on.get('decisions', [])[:9])} |")
+    out += compare_lines(trials, prev, a)
     out += ["", "## Localization (brain pose vs sim ground truth)", "",
             "In this sim the brain's pose is fed by the ground-truth relay (no vision markers), so these are pipeline "
             "latency / jump figures, not a real self-localization error. `ground truth` is the sim's pose for the keeper; "
@@ -809,6 +917,8 @@ def result_time(r: dict, t_shot_clip: float, dur: float) -> float:
         return t_shot_clip + r["t_goal"]
     if r["outcome"] == "trapped-controlled" and r.get("t_trap_off") is not None:
         return t_shot_clip + r["t_trap_off"]
+    if r["outcome"] == "deflected-out" and r.get("t_wide") is not None:
+        return t_shot_clip + r["t_wide"]
     if r["outcome"] == "saved-deflected" and r.get("t_deflect") is not None:
         return t_shot_clip + r["t_deflect"] + 0.2
     return max(t_shot_clip + 1.5, dur - 2.0)
@@ -847,7 +957,10 @@ def render_pair(n: int, rows: dict[str, dict], out: Path, workspaces: Path, tmp:
                      f"fontcolor={'0xbfd3e6' if cond == 'off' else '0xffe28a'}:expansion=none")
         tr = result_time(r, ts, dur)
         good = r["outcome"] in GOOD
-        parts.append(f"drawtext={f}textfile='{t('res', OUTCOME_TEXT.get(r['outcome'], r['outcome']))}':x={x0}+({hw}-text_w)/2:"
+        res_text = OUTCOME_TEXT.get(r["outcome"], r["outcome"])
+        if cond == "on" and r.get("release"):
+            res_text = ("TRAPPED" if r["outcome"] == "trapped-controlled" else res_text) + f" \u2192 released ({r['release']})"
+        parts.append(f"drawtext={f}textfile='{t('res', res_text)}':x={x0}+({hw}-text_w)/2:"
                      f"y=52:fontsize=30:fontcolor={'0x7CFC9A' if good else '0xff7a6b'}:{'box=1:boxcolor=black@0.5:boxborderw=6:'}"
                      f"expansion=none:enable='gte(t,{tr:.2f})'")
         if cond == "on" and r.get("t_trap_on") is not None:
@@ -886,7 +999,7 @@ def render(trials: list[dict], out: Path, workspaces: Path, a) -> Path:
                 f"{a.origins} origins left to right, each at the left then the right corner." if a.geometry == "halfline" else
                 f"One Z01 goalkeeper on its goal line, in PLAY. {a.shots} seeded ground shots, {a.speed} m/s, from 3-6 m out."), 28, "white"),
               ("Left: strategy.gk_trap_enable = false (normal keeper).  Right: true (z01_trap stops the ball, then the keeper clears)."
-               + (f"  Trap range gate gk_trap_max_range_m = {a.trap_range:g} m (config 4.0)." if a.trap_range is not None else ""),
+               + (f"  Trap range gate gk_trap_max_range_m = {a.range_read:g} m." if getattr(a, "range_read", None) is not None else ""),
                26, "0xffe28a"),
               ("Each segment: the same shot on both sides, camera behind the goal, outcome captioned per side.", 28, "white")],
              png, tmp, size)
@@ -947,6 +1060,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--after", type=float, default=3.0, help="s watched after the trap policy ended")
     ap.add_argument("--trap-range", type=float, default=None, metavar="M",
                     help="ON block: set strategy.gk_trap_max_range_m to M at runtime (config 4.0), restored at the end")
+    ap.add_argument("--on-note", default=None, help='extra words for the ON label, e.g. "early release"')
+    ap.add_argument("--compare", default=None, metavar="DIR", help="an earlier run dir: its ON block is shown as a third column")
+    ap.add_argument("--compare-label", default="previous ON")
     ap.add_argument("--container", default=os.environ.get("ZL_CONTAINER", "zl-trap-sim"))
     ap.add_argument("--runtime", default=os.environ.get("ZL_RUNTIME", str(Path.home() / ".cache/zl_robot/1.2.28-robotedge")))
     ap.add_argument("--no-bringup", action="store_true", help="drive the sim that is already up; leave it up")
@@ -980,6 +1096,7 @@ def main(argv: list[str] | None = None) -> int:
         cmd = (f"cd {ba.CTR_ROOT} && python3 tools/strategy/keeper_trap_drill.py --drive --out "
                f"{shlex.quote(ba.container_path(out, workspaces))} --shots {a.shots} --seed {a.seed} --speed {a.speed} "
                f"--geometry {a.geometry} --origins {a.origins} "
+               + (f"--on-note {shlex.quote(a.on_note)} " if a.on_note else "")
                + (f"--trap-range {a.trap_range:g} " if a.trap_range is not None else "") +
                f"--robot {a.robot} --brain-ws {shlex.quote(a.brain_ws)} --settle {a.settle} --watch {a.watch} --after {a.after}")
         subprocess.run([str(ba.SIM), "exec", cmd], check=False)
@@ -989,10 +1106,12 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"no trials in {out}")
     trials = load_trials(out)
     a.geometry = trials[0].get("geometry", "keeper")   # a rendered run's own geometry wins
-    a.trap_range = next((r.get("trap_range") for r in trials if r["cond"] == "on" and r.get("trap_range") is not None), None)
-    if a.trap_range is not None:
-        COND_TEXT["on"] = f"trap ON ({TRAP_LABEL}, range {a.trap_range:g} m)"
-    (out / "summary.md").write_text(summary_md(trials, a))
+    a.range_read = next((r.get("trap_range") for r in trials if r["cond"] == "on" and r.get("trap_range") is not None), None)
+    note = next((r.get("on_note") for r in trials if r["cond"] == "on" and r.get("on_note")), None)
+    if a.range_read is not None:
+        COND_TEXT["on"] = f"trap ON ({TRAP_LABEL}, range {a.range_read:g} m" + (f", {note}" if note else "") + ")"
+    prev = load_trials(Path(a.compare).resolve()) if a.compare else None
+    (out / "summary.md").write_text(summary_md(trials, a, prev))
     print((out / "summary.md").read_text())
     if not a.render_only:
         link_models(out)

@@ -1483,6 +1483,24 @@ class KeeperTrapDrillTests(unittest.TestCase):
         self.assertAlmostEqual(out["pre"]["max_m"], 0.0)
         self.assertAlmostEqual(out["max_unexplained_step_m"], 0.1)
 
+    def test_deflected_out_and_keeper_distance(self):
+        near = [self.sample(0, -3, 0.5, 4), self.sample(0.2, -6.4, 0.8, 4, kx=-6.3, ky=0.8),
+                self.sample(0.4, -6.5, 1.2, 1.0, kx=-6.3, ky=0.8), self.sample(0.6, -7.2, 1.6, 2, kx=-6.3, ky=0.8)]
+        r = self.k.grade(near)
+        self.assertEqual(r["outcome"], "deflected-out")
+        self.assertAlmostEqual(r["keeper_goal_dist_max"], math.hypot(0.7, 0.8), places=2)
+        far = [self.sample(0, -3, 3.5, 4), self.sample(0.6, -7.2, 3.6, 3)]
+        self.assertEqual(self.k.grade(far)["outcome"], "missed-wide")
+
+    def test_release_reason(self):
+        g = {"trap_ran": True, "t_trap_off": 1.0}
+        self.assertEqual(self.k.release_reason({"release": "intercepted"}, g), "intercepted")
+        self.assertEqual(self.k.release_reason({}, g), "policy ended")
+        self.assertEqual(self.k.release_reason({}, {"trap_ran": True, "t_trap_off": None}), "timeout")
+        self.assertIsNone(self.k.release_reason({}, {"trap_ran": False}))
+        ev = [(0.5, "keeper/trap", "release: left arc (r 2.10 > 1.90)")]
+        self.assertEqual(self.k.trap_loc(ev)["release"], "left arc")
+
     def test_halfline_plan(self):
         self.assertEqual(self.k.halfline_origins(7), [-4.2, -2.8, -1.4, 0.0, 1.4, 2.8, 4.2])
         p = [self.k.halfline_plan(n, 7, 5.0) for n in range(1, 15)]
