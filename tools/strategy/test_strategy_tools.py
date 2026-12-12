@@ -1442,5 +1442,62 @@ class GridCompareTests(unittest.TestCase):
         self.assertEqual(self.g.xstack_layout(4), "0_0|w0_0|0_h0|w0_h0")
 
 
+class KeeperTrapDrillTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import keeper_trap_drill as k
+        cls.k = k
+
+    @staticmethod
+    def sample(t, bx, by, bv=0.0, model="z01_pa_walk", kx=-6.5, ky=0.0, bp=None):
+        return {"t": t, "bx": bx, "by": by, "bspeed": bv, "bvx": -bv, "bvy": 0.0, "kx": kx, "ky": ky, "kth": 0.0,
+                "model": model, "bp": bp, "bp_age": 0.01}
+
+    def test_goal(self):
+        r = self.k.grade([self.sample(0, -3, 0.5, 4), self.sample(0.5, -6.9, 0.5, 4), self.sample(0.6, -7.2, 0.5, 3)])
+        self.assertEqual(r["outcome"], "goal")
+
+    def test_wide(self):
+        r = self.k.grade([self.sample(0, -3, 2.5, 4), self.sample(0.6, -7.2, 2.5, 3)])
+        self.assertEqual(r["outcome"], "missed-wide")
+
+    def test_deflected(self):
+        r = self.k.grade([self.sample(0, -3, 0.5, 4), self.sample(0.2, -6.3, 0.2, 4), self.sample(0.35, -6.2, 0.2, 1.0),
+                          self.sample(2.0, -5, 0.2, 0.0)])
+        self.assertEqual(r["outcome"], "saved-deflected")
+
+    def test_trapped_and_uncontrolled(self):
+        run = [self.sample(0, -3, 0.5, 4), self.sample(0.5, -6, 0.3, 3, "z01_trap"),
+               self.sample(1.5, -5.9, 0.1, 0.2, "z01_trap"), self.sample(2.0, -5.9, 0.1, 0.2)]
+        r = self.k.grade(run)
+        self.assertEqual((r["outcome"], r["t_trap_on"], r["t_trap_off"]), ("trapped-controlled", 0.5, 2.0))
+        run[3] = self.sample(2.0, -3.0, 2.0, 2.5)   # still rolling away when the policy ended
+        self.assertEqual(self.k.grade(run)["outcome"], "trap-uncontrolled")
+
+    def test_loc_phases(self):
+        bp = lambda dx: [-6.5 + dx, 0.0, 0.0]
+        s = [self.sample(0, -3, 0, bp=bp(0.0)), self.sample(1, -3, 0, model="z01_trap", bp=bp(0.1)),
+             self.sample(2, -3, 0, bp=bp(0.0))]
+        out = self.k.loc_errors(s, 1, 1.5)
+        self.assertAlmostEqual(out["during"]["max_m"], 0.1)
+        self.assertAlmostEqual(out["pre"]["max_m"], 0.0)
+        self.assertAlmostEqual(out["max_unexplained_step_m"], 0.1)
+
+    def test_halfline_plan(self):
+        self.assertEqual(self.k.halfline_origins(7), [-4.2, -2.8, -1.4, 0.0, 1.4, 2.8, 4.2])
+        p = [self.k.halfline_plan(n, 7, 5.0) for n in range(1, 15)]
+        self.assertEqual([q["y"] for q in p[:4]], [-4.2, -4.2, -2.8, -2.8])
+        self.assertEqual([q["corner"] for q in p[:4]], ["left", "right", "left", "right"])
+        self.assertEqual([q["target_y"] for q in p[:2]], [-1.07, 1.07])
+        self.assertTrue(all(q["x"] == 0.0 and q["speed"] == 5.0 for q in p))
+
+    def test_trap_loc_lines(self):
+        ev = [(1.0, "keeper/trap_loc", "trap end pose=(-6.50,-0.30,-0.05) ms_since_fix=2 fixes_in_trap=274"),
+              (1.0, "keeper/trap_loc", "first fix after hand-back: jump=0.01 m dtheta=0.02 rad (vs previous tick), "
+                                       "0.03 m from pose at trap end")]
+        ev.append((0.5, "keeper/trap", "start trap rc=0 ball range=6.25"))
+        self.assertEqual(self.k.trap_loc(ev), {"start_range_m": 6.25, "fixes_in_trap": 274, "handback_jump_m": 0.01, "handback_dtheta_rad": 0.02})
+
+
 if __name__ == "__main__":
     unittest.main()
