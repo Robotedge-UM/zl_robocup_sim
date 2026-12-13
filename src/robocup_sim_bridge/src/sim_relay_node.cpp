@@ -12,6 +12,8 @@
 //   /<robot>/perception/target_point            Point（球在地面系，见下）
 //   /<robot>/perception/target_destination      Point（进攻球门在基座系）
 //   /<robot>/perception/target_goal_normal      Vector3（门外法线在基座系，从门内指向场内）
+//   Robots listed in brain_goal_target_robots get neither target_* goal topic from the relay: their brain's own
+//   kick-target publisher (zl_io kick_targets, as on the robot) provides them, so brain aim overrides reach t4_kicking.
 //
 // 设计约束：
 //   - 只依赖 nav_all + /sim/*，不依赖旧 bridge；
@@ -169,6 +171,7 @@ bool IsTeamA(const std::string& name) {
 struct RobotEntry {
   std::string name;
   bool team_a{true};
+  bool goal_from_brain{false};   // target_destination / target_goal_normal come from this robot's brain
   yesense_interface::msg::NavAll nav;
   bool has_nav{false};
   double nav_stamp_sec{0.0};
@@ -209,12 +212,18 @@ class SimRelayNode : public rclcpp::Node {
       fov_ = false;
     }
 
+    const std::string brain_goal_param =
+        this->declare_parameter<std::string>("brain_goal_target_robots", "");
     std::istringstream iss(robots_param);
     std::string name;
     while (iss >> name) {
       auto entry = std::make_shared<RobotEntry>();
       entry->name = name;
       entry->team_a = IsTeamA(name);
+      std::istringstream bss(brain_goal_param);
+      for (std::string b; bss >> b;) {
+        if (b == name) entry->goal_from_brain = true;
+      }
       robots_.push_back(entry);
     }
     if (robots_.empty()) {
@@ -300,6 +309,12 @@ class SimRelayNode : public rclcpp::Node {
                 "nav_timeout=%.2f ball_timeout=%.2f goal_timeout=%.2f perception_source=%s",
                 robots_.size(), publish_hz_, ball_hz_, nav_timeout_sec_, ball_timeout_sec_,
                 goal_timeout_sec_, perception_source_.c_str());
+    for (const auto& e : robots_) {
+      if (e->goal_from_brain) {
+        RCLCPP_INFO(this->get_logger(), "%s: goal target from its brain (relay does not publish it)",
+                    e->name.c_str());
+      }
+    }
   }
 
  private:
@@ -399,6 +414,9 @@ class SimRelayNode : public rclcpp::Node {
         e->target_point_pub->publish(target_point);
       }
 
+      if (e->goal_from_brain) {
+        continue;   // the brain publishes this robot's goal target (last step of the loop)
+      }
       WorldToBase(rot, p_world, goal.x, goal.y, goal.z, &bx, &by, &bz);
       geometry_msgs::msg::Point target_dest;
       target_dest.x = bx;
