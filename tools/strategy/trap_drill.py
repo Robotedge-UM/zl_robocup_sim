@@ -35,6 +35,15 @@ horizontal force on the torso 0.15 m above its centre of mass (as the trap train
 "after" = --push-delay s after the touch, "mix" = odd trials before, even trials after. Same seed = same pushes, so
 two policies can be compared trial by trial.
 
+Hand-offs (--handoff-in / --handoff-out, brain-switch stress test): the robocup brain moves the GK from the walk policy
+to the trap policy while it walks, and back to the walk policy right after the intercept. --handoff-in: before the
+switch to the trap model the robot walks on z01_pa_walk (seeded cmd_vel, vx -0.3..0.5, vy -0.3..0.3, wz -0.6..0.6 for
+0.8-1.6 s), and the switch comes without stopping first. --handoff-out: 0.05-0.5 s after the first touch (roll + 6 s if
+never touched) the robot is switched back to z01_pa_walk and watched for --after-handoff s: a fall after the switch
+(alt < FALL_ALT or z01_amp_recovery) gives the verdict fell_after_handoff, which wins over success; otherwise the trap
+verdict is the one from the state up to the switch. Own seed stream, so ball plans and pushes stay the same; usable with
+--push.
+
 Output (--out, under this repo): trials.jsonl, summary.md, <drill><n>.mp4 per trial, z01_trap_robocup_sim.mp4
 (compilation: title card, drill A, drill B, results card) and work/ (state logs, raw renders).
 --drive is the container side (ROS); --render-only redoes the videos from an earlier run.
@@ -78,6 +87,7 @@ TITLE = [""]
 BALL_NOTE = ["camera-FOV ball"]   # footer text for the ball source (--ball-note)
 LABEL = ["z01_trap v1.0"]         # footer text naming the policy (--label)
 PUSH = {"mode": "none", "f": (40.0, 160.0), "dur": (0.1, 0.35), "lead": (0.2, 0.9), "delay": (0.1, 0.6)}
+HANDOFF = {"in": False, "out": False, "after": 3.0}   # --handoff-in / --handoff-out / --after-handoff
 DRILL_TEXT = {"A": "Drill A: ball rolled at the robot (training-like)",
               "B": "Drill B: forward pass from own half, robot at halfway line",
               "W": "Drill W: wide ball path, passing 1-3 m to the side"}
@@ -148,6 +158,24 @@ def push_plan(drill: str, n: int, seed: int) -> dict | None:
     return {"when": when, "f": round(rng.uniform(*PUSH["f"]), 1), "dur": round(rng.uniform(*PUSH["dur"]), 3),
             "dir": round(rng.uniform(-math.pi, math.pi), 3),
             "lead": round(rng.uniform(*PUSH["lead"]), 2), "delay": round(rng.uniform(*PUSH["delay"]), 2)}
+
+
+def handoff_plan(drill: str, n: int, seed: int) -> dict | None:
+    """The seeded policy hand-offs of one trial (None without --handoff-in / --handoff-out). Its own random stream."""
+    if not (HANDOFF["in"] or HANDOFF["out"]):
+        return None
+    rng = random.Random(f"{seed}/handoff/{drill}/{n}")
+    walk = {"dur": round(rng.uniform(0.8, 1.6), 2), "vx": round(rng.uniform(-0.3, 0.5), 3),
+            "vy": round(rng.uniform(-0.3, 0.3), 3), "wz": round(rng.uniform(-0.6, 0.6), 3)}
+    delay = round(rng.uniform(0.05, 0.5), 3)
+    return {"in": walk if HANDOFF["in"] else None, "out": {"delay": delay} if HANDOFF["out"] else None}
+
+
+def with_handoff(plan: dict, drill: str, n: int, seed: int) -> dict:
+    h = handoff_plan(drill, n, seed)
+    if h is not None:
+        plan["handoff"] = h
+    return plan
 
 
 def parse_range(s: str) -> tuple[float, float]:
@@ -237,6 +265,7 @@ class Watch:
 
 
 def drive_trial(rig, plan: dict, model: str, work: Path, watch_s: float) -> dict:
+    import threading
     from geometry_msgs.msg import Point, Vector3
     from rclpy.qos import QoSProfile, ReliabilityPolicy
     name = f"{plan['drill']}{plan['n']:02d}"
@@ -265,8 +294,34 @@ def drive_trial(rig, plan: dict, model: str, work: Path, watch_s: float) -> dict
             if attempt == 2:
                 raise RuntimeError(f"the sim did not start the state log in {state_dir}")
         rig.spin(0.3)
+        ho = plan.get("handoff") or {}
+        wall_walk = None
+        wk = ho.get("in")
+        if wk:   # hand-off in: walk on the walk policy, then switch to the trap model without stopping
+            wall_walk = time.time()
+            print(f"[trap] {name}: WALK vx {wk['vx']} vy {wk['vy']} wz {wk['wz']} for {wk['dur']} s", flush=True)
+            t_walk = time.monotonic()
+            while time.monotonic() - t_walk < wk["dur"]:
+                rig.cmd_vel(wk["vx"], wk["vy"], wk["wz"])
+                rig.spin(0.05)
         wall_switch = time.time()
-        ok, msg = rig.switch_model(model)
+        if wk:
+            stop_pub = threading.Event()
+
+            def keep_walking():
+                while not stop_pub.is_set():
+                    rig.cmd_vel(wk["vx"], wk["vy"], wk["wz"])
+                    stop_pub.wait(0.05)
+            th_pub = threading.Thread(target=keep_walking, daemon=True)
+            th_pub.start()
+            try:
+                ok, msg = rig.switch_model(model)
+            finally:
+                stop_pub.set()
+                th_pub.join(1.0)
+                rig.cmd_vel(0.0, 0.0, 0.0)
+        else:
+            ok, msg = rig.switch_model(model)
         if not ok:
             raise RuntimeError(f"switch to {model} failed: {msg}")
         rig.spin(PRE_ROLL_S)
@@ -280,6 +335,13 @@ def drive_trial(rig, plan: dict, model: str, work: Path, watch_s: float) -> dict
         w.balls = [b for b in w.balls if b[0] >= t_roll]
         tl = []
         t_end = time.monotonic() + watch_s
+        hand_out = ho.get("out")
+        if hand_out:   # the hand-off (<= roll + 6 s) and its after-window must fit
+            t_end = max(t_end, t_roll + 6.0 + 0.6 + HANDOFF["after"] + 1.0)
+        snap = None             # trap grading at the hand-off-out moment
+        handed_at = None        # monotonic, when the switch to the walk model returned
+        handoff_out_t = wall_handoff_out = None
+        fell_after = False
         stop_at = None
         next_row = time.monotonic()
         pushed = None
@@ -316,7 +378,26 @@ def drive_trial(rig, plan: dict, model: str, work: Path, watch_s: float) -> dict
                               "touched": w.touched_t is not None}
                     print(f"[trap] {name}: PUSH {push['f']:.0f} N {push['dur']:.2f} s at +{pushed['t']} s "
                           f"(touched {pushed['touched']})", flush=True)
-            if stop_at is None and (w.success_t is not None or w.fell_t is not None):
+            if hand_out:
+                if snap is None:
+                    if (w.touched_t is not None and now - w.touched_t >= hand_out["delay"]) or now - t_roll > 6.0:
+                        snap = {"verdict": w.verdict(), "success_t": w.success_t, "fell_t": w.fell_t,
+                                "final": dict(w.last)}
+                        handoff_out_t = round(now - t_roll, 2)
+                        wall_handoff_out = time.time()
+                        ok, msg = rig.switch_model(HOME)
+                        if not ok:
+                            raise RuntimeError(f"hand-off to {HOME} failed: {msg}")
+                        handed_at = time.monotonic()
+                        print(f"[trap] {name}: TRAP -> WALK at +{handoff_out_t} s (trap so far: {snap['verdict']})",
+                              flush=True)
+                else:
+                    if snap["fell_t"] is None and ((s["alt"] is not None and s["alt"] < FALL_ALT)
+                                                   or s["model"] == RECOVERY):
+                        fell_after = True
+                    if now >= handed_at + HANDOFF["after"]:
+                        break
+            elif stop_at is None and (w.success_t is not None or w.fell_t is not None):
                 stop_at = now + AFTER_S
             if now >= next_row:
                 tl.append({"wall": time.time(), "model": s["model"], "alt": s["alt"], "pose": s["pose"],
@@ -327,13 +408,25 @@ def drive_trial(rig, plan: dict, model: str, work: Path, watch_s: float) -> dict
         rig.spin(0.3)
         rig.statelog("stop")
         verdict = w.verdict()
+        success_t = w.success_t
+        if snap is not None:   # trap verdict from the state up to the hand-off
+            verdict, success_t = snap["verdict"], snap["success_t"]
+            if fell_after:
+                verdict = "fell_after_handoff"
         res = {**plan, "name": name, "verdict": verdict, "model": model,
                "t_touch": None if w.touched_t is None else round(w.touched_t - t_roll, 2),
-               "t_success": None if w.success_t is None else round(w.success_t - t_roll, 2),
+               "t_success": None if success_t is None else round(success_t - t_roll, 2),
                "min_dist": round(w.min_dist, 2), "final": {k: round(v, 3) if isinstance(v, float) else v
                                                            for k, v in w.last.items()},
                "wall_switch": wall_switch, "wall_roll": wall_roll, "wall_end": wall_end,
                "state_dir": f"{name}.state", "timeline": tl, "pushed": pushed}
+        if wall_walk is not None:
+            res["wall_walk"] = wall_walk
+        if hand_out:
+            res.update(handoff_out_t=handoff_out_t, wall_handoff_out=wall_handoff_out, fell_after_handoff=fell_after,
+                       trap_verdict=snap["verdict"] if snap else None)
+            if not snap:
+                res["handoff_out_t"] = None
         print(f"[trap] {name}: {verdict.upper()} touch {res['t_touch']} success {res['t_success']} "
               f"final {res['final']}", flush=True)
         return res
@@ -369,6 +462,7 @@ def drive(args, out: Path) -> int:
             for n in range(1, args.trials + 1):
                 plan = plan_trial(drill, n, args.seed)
                 plan["push"] = push_plan(drill, n, args.seed)
+                with_handoff(plan, drill, n, args.seed)
                 name = f"{drill}{n:02d}"
                 if name in done:
                     continue
@@ -389,7 +483,8 @@ def drive(args, out: Path) -> int:
 
 # ---- rendering (host) -------------------------------------------------------------------------------------------------
 VERDICT_TEXT = {"success": "TRAPPED", "fell": "FELL", "missed": "MISSED THE BALL", "too_fast": "NOT STOPPED",
-                "not_ahead": "BALL NOT IN FRONT", "heading": "NOT FACING GOAL", "error": "ERROR"}
+                "not_ahead": "BALL NOT IN FRONT", "heading": "NOT FACING GOAL", "error": "ERROR",
+                "fell_after_handoff": "FELL AFTER SWITCH TO WALK"}
 
 
 def load_trials(out: Path) -> list[dict]:
@@ -407,7 +502,7 @@ def render_trial(r: dict, robot: str, out: Path, workspaces: Path, tmp: Path) ->
     if not state or not (state / "state.bin").exists():
         return None
     sl = hl.StateLog(state)
-    t0 = max(sl.first + 0.2, sl.sim_of_wall(r["wall_switch"]) - 0.3)
+    t0 = max(sl.first + 0.2, sl.sim_of_wall(r.get("wall_walk") or r["wall_switch"]) - 0.3)
     t1 = min(sl.last - 0.2, sl.sim_of_wall(r["wall_end"]))
     if t1 - t0 < 1.0:
         return None
@@ -443,6 +538,17 @@ def render_trial(r: dict, robot: str, out: Path, workspaces: Path, tmp: Path) ->
         ptxt = f"PUSH {r['push']['f']:.0f} N for {r['push']['dur']:.2f} s ({'after the touch' if pu['touched'] else 'before arrival'})"
         parts.append(f"drawtext={f}textfile='{txt('p', ptxt)}':x=(w-text_w)/2:y=h*0.32:fontsize=40:fontcolor=0xffb347:"
                      f"box=1:boxcolor=black@0.6:boxborderw=10:expansion=none:enable='gte(t,{tp:.2f})*lt(t,{tp + 1.5:.2f})'")
+    hk = (r.get("handoff") or {}).get("in")
+    if hk:
+        ts = clip_t(r["wall_switch"])
+        wtxt = f"WALK -> TRAP (walking vx {hk['vx']:+.2f} vy {hk['vy']:+.2f} wz {hk['wz']:+.2f})"
+        parts.append(f"drawtext={f}textfile='{txt('hi', wtxt)}':x=(w-text_w)/2:y=h*0.42:fontsize=40:fontcolor=0xffb347:"
+                     f"box=1:boxcolor=black@0.6:boxborderw=10:expansion=none:enable='gte(t,{ts:.2f})*lt(t,{ts + 1.5:.2f})'")
+    if r.get("wall_handoff_out"):
+        th_ = clip_t(r["wall_handoff_out"])
+        parts.append(f"drawtext={f}textfile='{txt('ho', 'TRAP -> WALK')}':x=(w-text_w)/2:y=h*0.42:fontsize=40:"
+                     f"fontcolor=0xffb347:box=1:boxcolor=black@0.6:boxborderw=10:expansion=none:"
+                     f"enable='gte(t,{th_:.2f})*lt(t,{th_ + 1.5:.2f})'")
     parts.append(f"drawtext={f}textfile='{txt('r', 'ball rolled')}':x=(w-text_w)/2:y=h-96:fontsize=28:{hl.BOX}:"
                  f"expansion=none:enable='gte(t,{tr:.2f})*lt(t,{tr + 1.2:.2f})'")
     v = r["verdict"]
@@ -474,6 +580,14 @@ def summary_lines(trials: list[dict]) -> list[str]:
             kinds[r["verdict"]] = kinds.get(r["verdict"], 0) + 1
         out.append(f"{DRILL_TEXT[d]}: {rate(rows)} trapped")
         out.append("   " + ", ".join(f"{k} {v}" for k, v in sorted(kinds.items(), key=lambda kv: -kv[1])))
+        ho = [r for r in rows if r.get("handoff")]
+        if ho:
+            outs = [r for r in ho if (r["handoff"] or {}).get("out")]
+            txt = f"   hand-offs: {len(ho)} trials, {sum(1 for r in ho if r['handoff'].get('in'))} walking in"
+            if outs:
+                txt += (f", {len(outs)} back to walk: {sum(1 for r in outs if r.get('fell_after_handoff'))} fell after"
+                        f" the switch, trap ok before it {sum(1 for r in outs if r.get('trap_verdict') == 'success')}")
+            out.append(txt)
     return out
 
 
@@ -513,6 +627,8 @@ def render(trials: list[dict], robot: str, out: Path, workspaces: Path) -> Path:
         lines += [("", 16, "white")]
         lines += [(f"{r['name']}: {r['verdict']:<10} turn {r['turn_deg']:>3} deg, arrive {r['arrive']:.1f} m/s"
                    + (f", push {r['push']['f']:.0f} N {r['push']['when']}" if r.get("push") else "")
+                   + (", walk->trap" if (r.get("handoff") or {}).get("in") else "")
+                   + (f", trap->walk +{r['handoff_out_t']} s" if r.get("handoff_out_t") is not None else "")
                    + (f", trapped in {r['t_success']:.1f} s" if r.get("t_success") else ""), 18, "0xbfd3e6")
                   for r in trials]
         hl.card_png(lines, png, tmp, mono=True)
@@ -554,6 +670,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--push-dur", default="0.1,0.35", help="push duration range, s")
     ap.add_argument("--push-lead", default="0.2,0.9", help="'before': s before the ball's closest approach")
     ap.add_argument("--push-delay", default="0.1,0.6", help="'after': s after the touch")
+    ap.add_argument("--handoff-in", action="store_true",
+                    help="walk on the walk policy (seeded cmd_vel, 0.8-1.6 s), then switch to the trap model without stopping")
+    ap.add_argument("--handoff-out", action="store_true",
+                    help="switch back to the walk model 0.05-0.5 s after the first touch (roll + 6 s if none); a fall "
+                         "after it = verdict fell_after_handoff")
+    ap.add_argument("--after-handoff", type=float, default=HANDOFF["after"], help="s watched after the switch back")
     ap.add_argument("--plan", action="store_true", help="print the trial plans and exit")
     ap.add_argument("--render-only", action="store_true")
     ap.add_argument("--no-render", action="store_true")
@@ -565,10 +687,12 @@ def main(argv: list[str] | None = None) -> int:
     TITLE[0] = args.title
     PUSH.update(mode=args.push, f=parse_range(args.push_f), dur=parse_range(args.push_dur),
                 lead=parse_range(args.push_lead), delay=parse_range(args.push_delay))
+    HANDOFF.update({"in": args.handoff_in, "out": args.handoff_out, "after": args.after_handoff})
     if args.plan:
         for d in args.drills:
             for n in range(1, args.trials + 1):
-                print(json.dumps({**plan_trial(d, n, args.seed), "push": push_plan(d, n, args.seed)}))
+                print(json.dumps(with_handoff({**plan_trial(d, n, args.seed), "push": push_plan(d, n, args.seed)},
+                                              d, n, args.seed)))
         return 0
     if args.drive:
         if not ros_env_ok():
@@ -583,7 +707,9 @@ def main(argv: list[str] | None = None) -> int:
         cmd = (f"cd {ba.CTR_ROOT} && python3 tools/strategy/trap_drill.py --drive --out {shlex.quote(cout)} "
                f"--trials {args.trials} --drills {args.drills} --seed {args.seed} --model {args.model} "
                f"--robot {args.robot} --watch {args.watch} --push {args.push} --push-f {args.push_f} "
-               f"--push-dur {args.push_dur} --push-lead {args.push_lead} --push-delay {args.push_delay}")
+               f"--push-dur {args.push_dur} --push-lead {args.push_lead} --push-delay {args.push_delay}"
+               + (" --handoff-in" if args.handoff_in else "") + (" --handoff-out" if args.handoff_out else "")
+               + f" --after-handoff {args.after_handoff}")
         subprocess.run([str(ba.SIM), "exec", cmd], check=False)
     trials = load_trials(out)
     (out / "summary.md").write_text(summary_md(trials))
