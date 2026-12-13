@@ -29,6 +29,12 @@ held for HOLD_S: ball speed < 0.5 m/s, 0.25-1.0 m ahead along the goal direction
 robot facing the goal within 20 deg, not fallen. Foot-vs-body touch is not graded (no contact data from the sim).
 Failure kinds: fell, missed (never reached), too_fast, not_ahead (ball not in the box), heading.
 
+Pushes (--push before|after|mix, robustness test): one seeded shove per trial through /sim/push_robot_0N, a
+horizontal force on the torso 0.15 m above its centre of mass (as the trap training's clash event), --push-f N for
+--push-dur s, in a random direction. "before" = when the ball is --push-lead s from its closest approach to the robot,
+"after" = --push-delay s after the touch, "mix" = odd trials before, even trials after. Same seed = same pushes, so
+two policies can be compared trial by trial.
+
 Output (--out, under this repo): trials.jsonl, summary.md, <drill><n>.mp4 per trial, z01_trap_robocup_sim.mp4
 (compilation: title card, drill A, drill B, results card) and work/ (state logs, raw renders).
 --drive is the container side (ROS); --render-only redoes the videos from an earlier run.
@@ -71,6 +77,7 @@ AFTER_S = 1.2           # s recorded after success / a fall
 TITLE = [""]
 BALL_NOTE = ["camera-FOV ball"]   # footer text for the ball source (--ball-note)
 LABEL = ["z01_trap v1.0"]         # footer text naming the policy (--label)
+PUSH = {"mode": "none", "f": (40.0, 160.0), "dur": (0.1, 0.35), "lead": (0.2, 0.9), "delay": (0.1, 0.6)}
 DRILL_TEXT = {"A": "Drill A: ball rolled at the robot (training-like)",
               "B": "Drill B: forward pass from own half, robot at halfway line",
               "W": "Drill W: wide ball path, passing 1-3 m to the side"}
@@ -129,6 +136,23 @@ def plan_trial(drill: str, n: int, seed: int) -> dict:
                 "ball": [round(bx, 3), round(by, 3)], "dist": round(dist, 2), "aim": round(aim, 4),
                 "v0": round(v0, 3), "arrive": round(arrive, 2), "miss": round(miss, 2), "turn_deg": round(turn)}
     raise RuntimeError("no trial fits the pitch")
+
+
+def push_plan(drill: str, n: int, seed: int) -> dict | None:
+    """The seeded shove of one trial (None without --push). Its own random stream: the ball plan stays the same."""
+    mode = PUSH["mode"]
+    if mode == "none":
+        return None
+    rng = random.Random(f"{seed}/push/{drill}/{n}")
+    when = mode if mode != "mix" else ("before" if n % 2 else "after")
+    return {"when": when, "f": round(rng.uniform(*PUSH["f"]), 1), "dur": round(rng.uniform(*PUSH["dur"]), 3),
+            "dir": round(rng.uniform(-math.pi, math.pi), 3),
+            "lead": round(rng.uniform(*PUSH["lead"]), 2), "delay": round(rng.uniform(*PUSH["delay"]), 2)}
+
+
+def parse_range(s: str) -> tuple[float, float]:
+    a, b = (float(v) for v in s.split(","))
+    return a, b
 
 
 # ---- driving (inside the container, ROS) ------------------------------------------------------------------------------
@@ -227,6 +251,8 @@ def drive_trial(rig, plan: dict, model: str, work: Path, watch_s: float) -> dict
         rig.spin(0.8)
         rig.ensure_standing(HOME, 30.0)
         rig.place(plan["robot"], tuple(plan["ball"]))   # again: the walk policy may have stepped while settling
+        push = plan.get("push")
+        pub_push = rig.node.create_publisher(Vector3, f"/sim/push_robot_0{int(rig.robot[-2:])}", 10) if push else None
         rig.statelog("stop")
         for attempt in (1, 2):
             rig.statelog("start", str(state_dir))
@@ -256,6 +282,7 @@ def drive_trial(rig, plan: dict, model: str, work: Path, watch_s: float) -> dict
         t_end = time.monotonic() + watch_s
         stop_at = None
         next_row = time.monotonic()
+        pushed = None
         while True:
             now = time.monotonic()
             if now >= t_end or (stop_at is not None and now >= stop_at):
@@ -265,6 +292,30 @@ def drive_trial(rig, plan: dict, model: str, work: Path, watch_s: float) -> dict
             if not (s["pose"] and w.balls):
                 continue
             m = w.update(now, s["pose"], w.balls[-1][1:], s["alt"], s["model"])
+            if push and pushed is None:
+                fire = now - t_roll > 6.0   # fallback: the moment never came
+                if push["when"] == "after":
+                    fire |= w.touched_t is not None and now - w.touched_t >= push["delay"]
+                else:   # before: the ball is push["lead"] s from its closest approach (or already touched)
+                    fire |= w.touched_t is not None
+                    b = w.balls
+                    j = len(b) - 1
+                    while j > 0 and b[-1][0] - b[j][0] < 0.1:
+                        j -= 1
+                    dt = b[-1][0] - b[j][0]
+                    if dt > 0.05:
+                        vx_, vy_ = (b[-1][1] - b[j][1]) / dt, (b[-1][2] - b[j][2]) / dt
+                        rx_, ry_ = b[-1][1] - s["pose"][0], b[-1][2] - s["pose"][1]
+                        vv, rv = vx_ * vx_ + vy_ * vy_, rx_ * vx_ + ry_ * vy_
+                        fire |= vv > 0.04 and rv < 0 and -rv / vv <= push["lead"]
+                if fire:
+                    fx, fy = push["f"] * math.cos(push["dir"]), push["f"] * math.sin(push["dir"])
+                    for _ in range(2):
+                        pub_push.publish(Vector3(x=fx, y=fy, z=push["dur"]))
+                    pushed = {"wall": time.time(), "t": round(now - t_roll, 2),
+                              "touched": w.touched_t is not None}
+                    print(f"[trap] {name}: PUSH {push['f']:.0f} N {push['dur']:.2f} s at +{pushed['t']} s "
+                          f"(touched {pushed['touched']})", flush=True)
             if stop_at is None and (w.success_t is not None or w.fell_t is not None):
                 stop_at = now + AFTER_S
             if now >= next_row:
@@ -282,12 +333,17 @@ def drive_trial(rig, plan: dict, model: str, work: Path, watch_s: float) -> dict
                "min_dist": round(w.min_dist, 2), "final": {k: round(v, 3) if isinstance(v, float) else v
                                                            for k, v in w.last.items()},
                "wall_switch": wall_switch, "wall_roll": wall_roll, "wall_end": wall_end,
-               "state_dir": f"{name}.state", "timeline": tl}
+               "state_dir": f"{name}.state", "timeline": tl, "pushed": pushed}
         print(f"[trap] {name}: {verdict.upper()} touch {res['t_touch']} success {res['t_success']} "
               f"final {res['final']}", flush=True)
         return res
     finally:
         rig.node.destroy_subscription(sub)
+        if plan.get("push"):
+            try:
+                rig.node.destroy_publisher(pub_push)
+            except Exception:
+                pass
         try:
             rig.switch_model(HOME)
         except Exception:
@@ -312,6 +368,7 @@ def drive(args, out: Path) -> int:
         for drill in args.drills:
             for n in range(1, args.trials + 1):
                 plan = plan_trial(drill, n, args.seed)
+                plan["push"] = push_plan(drill, n, args.seed)
                 name = f"{drill}{n:02d}"
                 if name in done:
                     continue
@@ -380,6 +437,12 @@ def render_trial(r: dict, robot: str, out: Path, workspaces: Path, tmp: Path) ->
              f"drawtext={f}textfile='{txt('m', LABEL[0] + ' | zl_robot 1.2.28 robocup_sim | ' + BALL_NOTE[0] + ' | target: opponent goal (' + ('ahead' if r['drill'] == 'A' else 'right') + ')')}'"
              f":x=14:y=h-text_h-14:fontsize=22:{hl.BOX}:expansion=none"]
     tr = clip_t(r["wall_roll"])
+    pu = r.get("pushed")
+    if pu and r.get("push"):
+        tp = clip_t(pu["wall"])
+        ptxt = f"PUSH {r['push']['f']:.0f} N for {r['push']['dur']:.2f} s ({'after the touch' if pu['touched'] else 'before arrival'})"
+        parts.append(f"drawtext={f}textfile='{txt('p', ptxt)}':x=(w-text_w)/2:y=h*0.32:fontsize=40:fontcolor=0xffb347:"
+                     f"box=1:boxcolor=black@0.6:boxborderw=10:expansion=none:enable='gte(t,{tp:.2f})*lt(t,{tp + 1.5:.2f})'")
     parts.append(f"drawtext={f}textfile='{txt('r', 'ball rolled')}':x=(w-text_w)/2:y=h-96:fontsize=28:{hl.BOX}:"
                  f"expansion=none:enable='gte(t,{tr:.2f})*lt(t,{tr + 1.2:.2f})'")
     v = r["verdict"]
@@ -449,6 +512,7 @@ def render(trials: list[dict], robot: str, out: Path, workspaces: Path) -> Path:
         lines += [(s, 26, "white") for s in summary_lines(trials)]
         lines += [("", 16, "white")]
         lines += [(f"{r['name']}: {r['verdict']:<10} turn {r['turn_deg']:>3} deg, arrive {r['arrive']:.1f} m/s"
+                   + (f", push {r['push']['f']:.0f} N {r['push']['when']}" if r.get("push") else "")
                    + (f", trapped in {r['t_success']:.1f} s" if r.get("t_success") else ""), 18, "0xbfd3e6")
                   for r in trials]
         hl.card_png(lines, png, tmp, mono=True)
@@ -484,6 +548,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ball-note", default=BALL_NOTE[0], help="footer text naming the ball source")
     ap.add_argument("--label", default=LABEL[0], help="footer text naming the policy")
     ap.add_argument("--title", default="z01_trap v1.0 in Zoomlion robocup_sim", help="title card headline")
+    ap.add_argument("--push", default="none", choices=("none", "before", "after", "mix"),
+                    help="one seeded shove per trial: before the ball arrives, after the touch, or alternating")
+    ap.add_argument("--push-f", default="40,160", help="push force range, N")
+    ap.add_argument("--push-dur", default="0.1,0.35", help="push duration range, s")
+    ap.add_argument("--push-lead", default="0.2,0.9", help="'before': s before the ball's closest approach")
+    ap.add_argument("--push-delay", default="0.1,0.6", help="'after': s after the touch")
     ap.add_argument("--plan", action="store_true", help="print the trial plans and exit")
     ap.add_argument("--render-only", action="store_true")
     ap.add_argument("--no-render", action="store_true")
@@ -493,10 +563,12 @@ def main(argv: list[str] | None = None) -> int:
     BALL_NOTE[0] = args.ball_note
     LABEL[0] = args.label
     TITLE[0] = args.title
+    PUSH.update(mode=args.push, f=parse_range(args.push_f), dur=parse_range(args.push_dur),
+                lead=parse_range(args.push_lead), delay=parse_range(args.push_delay))
     if args.plan:
         for d in args.drills:
             for n in range(1, args.trials + 1):
-                print(json.dumps(plan_trial(d, n, args.seed)))
+                print(json.dumps({**plan_trial(d, n, args.seed), "push": push_plan(d, n, args.seed)}))
         return 0
     if args.drive:
         if not ros_env_ok():
@@ -510,7 +582,8 @@ def main(argv: list[str] | None = None) -> int:
     if not args.render_only:
         cmd = (f"cd {ba.CTR_ROOT} && python3 tools/strategy/trap_drill.py --drive --out {shlex.quote(cout)} "
                f"--trials {args.trials} --drills {args.drills} --seed {args.seed} --model {args.model} "
-               f"--robot {args.robot} --watch {args.watch}")
+               f"--robot {args.robot} --watch {args.watch} --push {args.push} --push-f {args.push_f} "
+               f"--push-dur {args.push_dur} --push-lead {args.push_lead} --push-delay {args.push_delay}")
         subprocess.run([str(ba.SIM), "exec", cmd], check=False)
     trials = load_trials(out)
     (out / "summary.md").write_text(summary_md(trials))

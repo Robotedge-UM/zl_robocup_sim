@@ -116,6 +116,8 @@ class SimZ01StdRobocup : public MujocoSimBase {
   rclcpp::Subscription<geometry_msgs::msg::Point>::SharedPtr set_ball_pose_sub_;
   // /sim/set_robot_pose_0N (Pose2D, world frame) moves that robot's base there, standing (like /reset_*).
   std::vector<rclcpp::Subscription<geometry_msgs::msg::Pose2D>::SharedPtr> set_robot_pose_subs_;
+  // /sim/push_robot_0N (Vector3: x, y = horizontal world force in N, z = duration in s): a shove on the torso.
+  std::vector<rclcpp::Subscription<geometry_msgs::msg::Vector3>::SharedPtr> push_robot_subs_;
   rclcpp::Subscription<geometry_msgs::msg::Vector3>::SharedPtr set_ball_twist_sub_;
   // /sim/record ("start <path>.mp4" | "stop") and /sim/view (camera): forwarded to the viewer's render thread.
   rclcpp::Subscription<std_msgs::msg::String>::SharedPtr record_sub_;
@@ -195,6 +197,12 @@ class SimZ01StdRobocup : public MujocoSimBase {
   std::array<std::atomic<double>, 3> ball_preview_req_{};
   std::atomic<std::uint32_t> robot_pose_mask_{0};
   std::array<std::array<std::atomic<double>, 3>, RobotModelSpec::kRobotCount> robot_pose_req_{};
+  std::atomic<std::uint32_t> push_mask_{0};
+  std::array<std::array<std::atomic<double>, 3>, RobotModelSpec::kRobotCount> push_req_{};
+  // Physics-thread push state: force, end time (sim s), body (-1 = none).
+  std::array<std::array<double, 2>, RobotModelSpec::kRobotCount> push_force_{};
+  std::array<double, RobotModelSpec::kRobotCount> push_end_{};
+  std::array<int, RobotModelSpec::kRobotCount> push_body_{-1, -1, -1, -1, -1, -1};
 };
 
 }  // namespace sim_z01_std_robocup

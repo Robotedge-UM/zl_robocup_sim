@@ -102,6 +102,19 @@ SimZ01StdRobocup::SimZ01StdRobocup(const rclcpp::NodeOptions& options)
         }));
   }
 
+  // Shove a robot (robustness tests): Vector3 x, y = horizontal world force (N), z = duration (s). The force acts on the
+  // torso 0.15 m above its centre of mass, like the trap training's clash event. Applied in the physics thread.
+  for (int i = 0; i < RobotModelSpec::kRobotCount; ++i) {
+    push_robot_subs_.push_back(master_node_->create_subscription<geometry_msgs::msg::Vector3>(
+        "/sim/push_robot_0" + std::to_string(i + 1), 10,
+        [this, i](const geometry_msgs::msg::Vector3::SharedPtr msg) {
+          push_req_[i][0].store(msg->x, std::memory_order_relaxed);
+          push_req_[i][1].store(msg->y, std::memory_order_relaxed);
+          push_req_[i][2].store(msg->z, std::memory_order_relaxed);
+          push_mask_.fetch_or(1u << i, std::memory_order_acq_rel);
+        }));
+  }
+
   // Recording of the viewer: "start <absolute path>.mp4" / "stop". Only sets a request; the render thread does it.
   record_sub_ = master_node_->create_subscription<std_msgs::msg::String>(
       "/sim/record", 10, [this](const std_msgs::msg::String::SharedPtr msg) {
@@ -741,6 +754,40 @@ void SimZ01StdRobocup::ApplyPendingRequests(mjData* d) {
       RCLCPP_INFO(master_node_->get_logger(), "robot_0%d placed: x=%.2f y=%.2f yaw=%.2f", i + 1, pose.x,
                   pose.y, pose.yaw);
       changed = true;
+    }
+  }
+  const std::uint32_t push_mask = push_mask_.exchange(0, std::memory_order_acq_rel);
+  for (int i = 0; i < RobotModelSpec::kRobotCount; ++i) {
+    if ((push_mask & (1u << i)) != 0) {
+      int body = mj_name2id(m_, mjOBJ_BODY, (robots_[i]->spec().mj_prefix + "torso_link").c_str());
+      if (body < 0) {
+        body = robots_[i]->base_body_id();
+      }
+      if (push_body_[i] >= 0 && push_body_[i] != body) {
+        mju_zero(d->xfrc_applied + 6 * push_body_[i], 6);
+      }
+      push_body_[i] = body;
+      push_force_[i] = {push_req_[i][0].load(), push_req_[i][1].load()};
+      push_end_[i] = d->time + std::max(0.0, push_req_[i][2].load());
+      RCLCPP_INFO(master_node_->get_logger(), "robot_0%d push: F=(%.0f, %.0f) N for %.2f s", i + 1,
+                  push_force_[i][0], push_force_[i][1], push_end_[i] - d->time);
+    }
+    const int body = push_body_[i];
+    if (body < 0) {
+      continue;
+    }
+    double* f = d->xfrc_applied + 6 * body;
+    if (d->time < push_end_[i]) {
+      constexpr double kLever = 0.15;  // force point above the CoM: torque = (0, 0, h) x F
+      f[0] = push_force_[i][0];
+      f[1] = push_force_[i][1];
+      f[2] = 0.0;
+      f[3] = -kLever * push_force_[i][1];
+      f[4] = kLever * push_force_[i][0];
+      f[5] = 0.0;
+    } else {
+      mju_zero(f, 6);
+      push_body_[i] = -1;
     }
   }
   if (ball_pose_pending_.exchange(false, std::memory_order_acq_rel)) {
