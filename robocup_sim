@@ -257,8 +257,11 @@ def brain_kick_target(args) -> bool:
 
 
 def brain_kick_target_params(name: str) -> dict:
-    """Brain parameters for --kick-target brain: publisher on, pointed at this robot's zl perception topics."""
+    """Brain parameters for --kick-target brain: publisher on, pointed at this robot's zl perception topics.
+    The publisher drops its output when the robot's odometry is older than kick_targets_pose_timeout_sec; the sim
+    publishes no zl odometry (the brain localises from ground truth, always fresh), so that check is lifted here."""
     return {"zl_io.kick_targets_enable": True,
+            "zl_io.kick_targets_pose_timeout_sec": 1.0e12,
             "zl_io.goal_dest_topic": f"/{name}/perception/target_destination",
             "zl_io.goal_normal_topic": f"/{name}/perception/target_goal_normal"}
 
