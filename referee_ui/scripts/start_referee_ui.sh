@@ -12,6 +12,7 @@
 # 透传参数示例:
 #   ./start_referee_ui.sh run --http-port 8090 --target 127.0.0.1 --port 3838 \
 #       --team-id 29 --opponent-team-id 30 --players-per-team 3
+#   默认发 GC v20；对接内置 HL v12 接收节点（下面的 game_controller launch）时加 --gc-version 12
 #
 # 环境变量:
 #   REFEREE_UI_LOG_DIR  覆盖日志/PID 目录（默认 runtime/referee_ui）

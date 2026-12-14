@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""独立裁判机 UI：网页面板 + HL v12 UDP 发送（仅标准库，无 ROS 依赖）。
+"""独立裁判机 UI：网页面板 + GameController v20（可选 HL v12）UDP 发送（仅标准库，无 ROS 依赖）。
 
-协议/状态机来自同目录 referee_core.py（ctypes 复刻 HL v12，纯标准库）：
+协议/状态机来自同目录 referee_core.py（HSL v20 默认、--gc-version 12 为 HL v12 ctypes 复刻，纯标准库）：
   - 以 5 Hz 向 game_controller_node 监听的 UDP 端口发送 688 字节数据包；
   - 本进程同时提供 HTTP 面板（web/index.html + /api/*），供 MuJoCo 仿真
     联调时随时手动执法。sim_console 与真实 zl 栈不能在域 10 共存，本工具
@@ -36,6 +36,8 @@ HTTP 接口:
          "wait_kicker":bool}                          出界判罚（自动子状态时序；
             wait_kicker=true 时 GET_READY 挂起，等发球方到位信号后进 SET）
         {"cmd":"kicker_ready"}                      发球方已就位（放行挂起的 GET_READY）
+        {"cmd":"ball_in_play"}                       球已被踢动（v20：结束任意球 RELEASED 放行阶段）
+        {"cmd":"release_freekick"}                   手动放行（v20：把人工设定的任意球置入 RELEASED）
         {"cmd":"cancel_freekick"}                     打断任意球时序
         {"cmd":"goal_ready"}                         进球重开就位放行（结束挂起的 READY）
         {"cmd":"goal_restart","wait_ready":bool}    手动触发重开仪式
@@ -61,7 +63,7 @@ UI_ROOT = os.path.dirname(APP_DIR)
 if APP_DIR not in sys.path:
     sys.path.insert(0, APP_DIR)          # 兼容 `python3 -m` / 从别处启动脚本
 
-from referee_core import (  # noqa: E402  同目录模块：HL v12 协议 + 裁判机状态机
+from referee_core import (  # noqa: E402  同目录模块：HSL v20 / HL v12 协议 + 裁判机状态机
     GOAL_READY_MIN_HOLD,
     GOAL_READY_TIMEOUT,
     SECONDARY_NAMES,
@@ -114,6 +116,17 @@ def apply_command(ref: RefereeSim, payload: dict) -> dict:
 
     if cmd == "kicker_ready":
         ref.note_kicker_ready()
+        return {"ok": True, "cmd": cmd}
+
+    if cmd == "ball_in_play":
+        # v20：球被踢动，结束 RELEASED 阶段（清 setPlay）；其他阶段忽略
+        ref.note_ball_in_play()
+        return {"ok": True, "cmd": cmd}
+
+    if cmd == "release_freekick":
+        # v20 手动放行：二级状态须为任意球（>=4）
+        if not ref.release_freekick():
+            raise ValueError("release_freekick 仅 v20 且二级状态为任意球时可用")
         return {"ok": True, "cmd": cmd}
 
     if cmd == "goal_ready":
@@ -263,7 +276,7 @@ class RefereeHttpServer(ThreadingHTTPServer):
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
-        description="独立裁判机 UI（网页面板 + HL v12 UDP 发送，无 ROS 依赖）")
+        description="独立裁判机 UI（网页面板 + GameController v20 / HL v12 UDP 发送，无 ROS 依赖）")
     ap.add_argument("--bind", default="0.0.0.0", help="HTTP 监听地址（默认 0.0.0.0，便于 LAN 访问）")
     ap.add_argument("--http-port", type=int, default=8090, help="HTTP 端口（默认 8090）")
     ap.add_argument("--target", default="127.0.0.1", help="裁判机 UDP 目标 IP（默认 127.0.0.1）")
@@ -273,6 +286,8 @@ def main(argv=None) -> int:
     ap.add_argument("--player-id", type=int, default=1, help="我方球员号（兼容旧 penalize_our 布尔）")
     ap.add_argument("--players-per-team", type=int, default=3,
                     help="每队上场人数（3v3=3；未用槽位自动填 SUBSTITUTE 保证 brain liveCount 正确）")
+    ap.add_argument("--gc-version", type=int, choices=(12, 20), default=20,
+                    help="GameController 协议版本（默认 20 = HSL v20，158 字节；12 = 旧 HL v12，688 字节）")
     ap.add_argument("--quiet", action="store_true", help="不打印周期状态行")
     ap.add_argument("--watch-port", type=int, default=3939,
                     help="实机保活监听端口（默认 3939，brain game_control_ip 指向本机）")
@@ -305,7 +320,8 @@ def main(argv=None) -> int:
 
     ref = RefereeSim(target=args.target, port=args.port, team_id=args.team_id,
                      opponent_team_id=args.opponent_team_id, player_id=args.player_id,
-                     players_per_team=args.players_per_team)
+                     players_per_team=args.players_per_team,
+                     protocol_version=args.gc_version)
     # 就位闸门：面板默认开（进球后 READY 挂起等操作员放行）
     ref.update({"wait_goal_ready": not args.no_goal_ready_wait,
                 "goal_ready_min_hold": args.goal_ready_min_hold,
@@ -346,7 +362,8 @@ def main(argv=None) -> int:
     print("=" * 64, flush=True)
     print("裁判机独立面板（无 ROS 依赖）", flush=True)
     print(f"  面板:     http://{shown}:{args.http_port}", flush=True)
-    print(f"  UDP:      5 Hz 688B HL v12 -> {args.target}:{args.port}", flush=True)
+    size, name = (158, "HSL v20") if args.gc_version == 20 else (688, "HL v12")
+    print(f"  UDP:      5 Hz {size}B {name} -> {args.target}:{args.port}", flush=True)
     print(f"  球队:     team_id={args.team_id} opp={args.opponent_team_id} "
           f"players_per_team={args.players_per_team}", flush=True)
     print("  实机:     " + (f"UDP {args.watch_port} 保活监听中（离线阈值 {args.watch_timeout}s）"
