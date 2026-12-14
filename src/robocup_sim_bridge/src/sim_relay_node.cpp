@@ -14,6 +14,10 @@
 //   /<robot>/perception/target_point            Point（球在地面系，见下）
 //   /<robot>/perception/target_destination      Point（进攻球门在基座系）
 //   /<robot>/perception/target_goal_normal      Vector3（门外法线在基座系，从门内指向场内）
+//   /<robot>/odometry/odom                      nav_msgs/Odometry, the robot's legacy odometry contract: position =
+//                                               world-axis displacement since this node first saw the robot, orientation =
+//                                               yaw relative to the yaw at that moment (the brain rotates the position into
+//                                               its odom frame with the IMU yaw). Exact (no slip); teleports show as jumps.
 //   Robots listed in brain_goal_target_robots get neither target_* goal topic from the relay: their brain's own
 //   kick-target publisher (zl_io kick_targets, as on the robot) provides them, so brain aim overrides reach t4_kicking.
 //
@@ -40,6 +44,7 @@
 #include <geometry_msgs/msg/point.hpp>
 #include <geometry_msgs/msg/pose2_d.hpp>
 #include <geometry_msgs/msg/vector3.hpp>
+#include <nav_msgs/msg/odometry.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <robot_interfaces/msg/ball.hpp>
 #include <robot_interfaces/msg/joint_states.hpp>
@@ -182,6 +187,8 @@ struct RobotEntry {
   geometry_msgs::msg::Point target_override;
   double target_override_stamp_sec{-1.0};
   rclcpp::Subscription<geometry_msgs::msg::Point>::SharedPtr target_override_sub;
+  bool has_odom_origin{false};
+  double odom_x0{0.0}, odom_y0{0.0}, odom_yaw0{0.0};
 
   rclcpp::Publisher<geometry_msgs::msg::Pose2D>::SharedPtr gt_pose_pub;
   rclcpp::Publisher<geometry_msgs::msg::Point>::SharedPtr gt_ball_pub;
@@ -189,6 +196,7 @@ struct RobotEntry {
   rclcpp::Publisher<geometry_msgs::msg::Point>::SharedPtr target_point_pub;
   rclcpp::Publisher<geometry_msgs::msg::Point>::SharedPtr target_dest_pub;
   rclcpp::Publisher<geometry_msgs::msg::Vector3>::SharedPtr goal_normal_pub;
+  rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub;
 };
 
 class SimRelayNode : public rclcpp::Node {
@@ -249,6 +257,8 @@ class SimRelayNode : public rclcpp::Node {
           "/" + entry->name + "/perception/target_destination", 10);
       entry->goal_normal_pub = this->create_publisher<geometry_msgs::msg::Vector3>(
           "/" + entry->name + "/perception/target_goal_normal", 10);
+      entry->odom_pub = this->create_publisher<nav_msgs::msg::Odometry>(
+          "/" + entry->name + "/odometry/odom", rclcpp::SensorDataQoS());
       RobotEntry* raw = entry.get();
       entry->target_override_sub = this->create_subscription<geometry_msgs::msg::Point>(
           "/sim/target_override/" + entry->name, rclcpp::QoS(10),
@@ -366,6 +376,24 @@ class SimRelayNode : public rclcpp::Node {
       gt_pose.y = e->team_a ? -py : py;
       gt_pose.theta = e->team_a ? WrapPi(yaw + kPi) : yaw;
       e->gt_pose_pub->publish(gt_pose);
+
+      // ---- zl odometry (legacy contract, see header) ----
+      if (!e->has_odom_origin) {
+        e->odom_x0 = px;
+        e->odom_y0 = py;
+        e->odom_yaw0 = yaw;
+        e->has_odom_origin = true;
+      }
+      nav_msgs::msg::Odometry odom;
+      odom.header.stamp = this->now();
+      odom.header.frame_id = "odom";
+      odom.child_frame_id = "base_link";
+      odom.pose.pose.position.x = px - e->odom_x0;
+      odom.pose.pose.position.y = py - e->odom_y0;
+      const double yaw_rel = WrapPi(yaw - e->odom_yaw0);
+      odom.pose.pose.orientation.z = std::sin(yaw_rel / 2.0);
+      odom.pose.pose.orientation.w = std::cos(yaw_rel / 2.0);
+      e->odom_pub->publish(odom);
 
       if (!ball_ok) continue;
       // yolo: the YOLO node publishes the brain's ball, and only while it detects it, so the brain
