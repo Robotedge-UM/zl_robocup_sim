@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""裁判机（Game Controller）模拟器 —— HL v12 协议/状态机唯一实现（归属 referee_ui）。
+"""裁判机（Game Controller）模拟器 —— HSL v20 / HL v12 协议与状态机唯一实现（归属 referee_ui）。
 
-复刻 robocup_demo/src/game_controller/include/RoboCupGameControlData.h 的
-HL（Humanoid League）v12 布局，向 game_controller_node 监听的 UDP 端口
-（默认 127.0.0.1:3838）以 5 Hz 发送 688 字节数据包。本文件属 referee_ui，只依赖
+默认（protocol_version=20）向 game_controller_node 监听的 UDP 端口（默认
+127.0.0.1:3838）以 5 Hz 发送 158 字节 HSL GameController v20 数据包（小端，逐偏移
+手写打包，见 _build_packet_v20）；protocol_version=12 走旧路径：复刻
+robocup_demo/src/game_controller/include/RoboCupGameControlData.h 的
+HL（Humanoid League）v12 布局，发送 688 字节数据包。本文件属 referee_ui，只依赖
 标准库，可随 referee_ui 整目录单独打包；sim_console/app/referee.py 是转发兼容层
 （老写法 from referee import ... 仍有效），改协议/状态机只改本文件。
 
@@ -20,6 +22,7 @@ from __future__ import annotations
 
 import ctypes
 import socket
+import struct
 import threading
 import time
 
@@ -32,6 +35,17 @@ HL_MAX_NUM_PLAYERS = 11
 GAMECONTROLLER_PORT = 3838
 GAMECONTROLLER_STRUCT_HEADER = b"RGme"
 HL_GAMECONTROLLER_STRUCT_VERSION = 12
+HSL_GAMECONTROLLER_STRUCT_VERSION = 20
+DEFAULT_PROTOCOL_VERSION = 20
+
+# HSL v20 包布局（小端）：18 字节头 + 2 队 x 70 字节 = 158
+V20_PACKET_SIZE = 158
+V20_HEADER_SIZE = 18
+V20_TEAM_SIZE = 70
+V20_MAX_PLAYERS = 20
+V20_MESSAGE_BUDGET = 1200
+V20_PHASE_TIMEOUT = 3
+PENALTY_SUBSTITUTE_V20 = 13   # v20 的替补槽位（v12 用 14）
 
 TEAM_CYAN = 0
 TEAM_MAGENTA = 1
@@ -59,6 +73,16 @@ STATE2_THROW_IN = 9
 PENALTY_NONE = 0
 PENALTY_SUBSTITUTE = 14   # 未用槽位填充：brain 只统计 PENALTY_NONE 为活人数
 PENALTY_MANUAL = 15
+
+# v12 二级状态 -> v20 setPlay（1 直接任意球 2 间接任意球 3 点球 4 界外球 5 球门球 6 角球）
+SETPLAY_V20 = {
+    STATE2_DIRECT_FREEKICK: 1,
+    STATE2_INDIRECT_FREEKICK: 2,
+    STATE2_PENALTYKICK: 3,
+    STATE2_THROW_IN: 4,
+    STATE2_GOAL_KICK: 5,
+    STATE2_CORNER_KICK: 6,
+}
 
 STATE_NAMES = {
     STATE_INITIAL: "INITIAL",
@@ -96,6 +120,11 @@ TIMELINE = [
 # FREEKICK_READY_TIMEOUT 为兜底放行上限（None = 无限等待，防机器人故障永久挂起）。
 FREEKICK_STAGES = [(0, 1.5), (1, 6.0), (2, 2.5)]
 FREEKICK_READY_TIMEOUT = 30.0
+
+# v20 专有：SET 之后的 RELEASED 阶段（state=PLAYING、stopped=0、setPlay 仍置位：发球方可踢，
+# 另一方回避）。note_ball_in_play()（球已被踢动）或 FREEKICK_RELEASE_TIMEOUT 秒后结束，
+# 清 setPlay、二级状态回 NORMAL。v12 无此阶段（SET 结束即清二级状态）。
+FREEKICK_RELEASE_TIMEOUT = 10.0
 
 # 进球重开仪式（对齐真实 GC：进球 → 失球方开球 → READY → SET → PLAYING；
 # 时长与 TIMELINE 的 READY/SET 阶段一致）
@@ -215,6 +244,23 @@ def selfcheck() -> bool:
         if not cond:
             ok = False
         print(f"  [{flag}] {label}")
+    # v20 包：长度与关键偏移
+    v20 = RefereeSim(protocol_version=20).build_packet()
+    v20_checks = [
+        ("v20 总长 = 158", len(v20) == V20_PACKET_SIZE),
+        ("v20 包头 = RGme", v20[:4] == b"RGme"),
+        ("v20 版本(offset 4) = 20", v20[4] == 20),
+        ("v20 队伍0 teamNumber(offset 18) = 29", v20[18] == 29),
+        ("v20 队伍1 teamNumber(offset 88) = 30", v20[88] == 30),
+        ("v20 队伍0 messageBudget(offset 26) = 1200",
+         struct.unpack_from("<H", v20, 26)[0] == V20_MESSAGE_BUDGET),
+        ("v20 未用槽位(队伍0 第5槽, offset 40) = 13", v20[40] == PENALTY_SUBSTITUTE_V20),
+    ]
+    for label, cond in v20_checks:
+        flag = "OK " if cond else "FAIL"
+        if not cond:
+            ok = False
+        print(f"  [{flag}] {label}")
     print("自检结果:", "通过" if ok else "失败")
     return ok
 
@@ -227,7 +273,8 @@ class RefereeSim:
 
     def __init__(self, target: str = "127.0.0.1", port: int = GAMECONTROLLER_PORT,
                  team_id: int = 29, opponent_team_id: int = 30,
-                 player_id: int = 1, players_per_team: int = 4):
+                 player_id: int = 1, players_per_team: int = 4,
+                 protocol_version: int = DEFAULT_PROTOCOL_VERSION):
         # RLock：_run 持锁期间会再调用 build_packet()/snapshot()（均内部加锁），
         # 普通 Lock 会在第一轮发送时自死锁，导致快照接口一并阻塞。
         self._lock = threading.RLock()
@@ -237,6 +284,8 @@ class RefereeSim:
         self.opponent_team_id = opponent_team_id
         self.player_id = player_id
         self.players_per_team = players_per_team
+        # 协议版本：20 = HSL GameController v20（默认），12 = 旧 HL v12
+        self.protocol_version = 12 if int(protocol_version) == 12 else 20
 
         # 运行时可调状态（默认值：启用发送、手动 INITIAL）
         self.enabled = True
@@ -261,6 +310,8 @@ class RefereeSim:
         self._fk_stage_start = 0.0
         self._fk_wait_kicker = False    # True = GET_READY 挂起等发球方到位（begin_freekick 选用）
         self._fk_kicker_ready = False   # 就位信号（note_kicker_ready）已收到
+        self._fk_released = False       # v20 专有：SET 之后的放行阶段（PLAYING + setPlay 仍置位）
+        self._fk_release_start = 0.0
 
         # 进球重开仪式游标（None = 无重开；auto 开启时改由时间线推进）
         self._gr_stage = None
@@ -310,9 +361,14 @@ class RefereeSim:
         with self._lock:
             # 面板手动介入比赛流程即接管任意球/重开仪式时序（清空自动推进游标）
             if any(k in patch for k in ("state", "secondary_state", "kick_off_team")):
+                if self._fk_released:
+                    # 打断自动任意球的放行阶段：彻底结束（二级状态回 NORMAL、sub 0），
+                    # 否则 v20 包会回落成 SET + setPlay 把机器人冻住
+                    self._end_freekick()
                 self._fk_stage = None
                 self._fk_wait_kicker = False
                 self._fk_kicker_ready = False
+                self._fk_released = False
                 self._gr_stage = None
                 self._gr_wait_ready = False
                 self._gr_ready = False
@@ -427,6 +483,47 @@ class RefereeSim:
             self._fk_stage_start = time.monotonic()
             self._fk_wait_kicker = bool(wait_kicker)
             self._fk_kicker_ready = False
+            self._fk_released = False
+
+    def note_ball_in_play(self) -> None:
+        """球已被踢动信号（v20）：结束 RELEASED 阶段，清 setPlay、二级状态回 NORMAL。
+        不在 RELEASED 阶段时忽略。"""
+        with self._lock:
+            if self._fk_released:
+                self._end_freekick()
+
+    def release_freekick(self) -> bool:
+        """手动放行（v20）：把人工设定的任意球（secondary_state >= 4）置入 RELEASED，
+        超时计时从现在起算。非 v20 / 非任意球返回 False。"""
+        with self._lock:
+            if self.protocol_version != 20 or self.secondary_state < STATE2_DIRECT_FREEKICK:
+                return False
+            self._fk_stage = None
+            self._fk_wait_kicker = False
+            self._fk_kicker_ready = False
+            self._fk_released = True
+            self._fk_release_start = time.monotonic()
+            return True
+
+    def _end_freekick(self) -> None:
+        """时序彻底结束：清游标与二级状态恢复常规比赛；调用方须持有锁。"""
+        self._fk_stage = None
+        self._fk_released = False
+        self.secondary_state = STATE2_NORMAL
+        self.secondary_sub = 0
+        self._fk_wait_kicker = False
+        self._fk_kicker_ready = False
+
+    def _finish_freekick_stages(self, now: float) -> None:
+        """STOP/GET_READY/SET 走完：v20 进入 RELEASED 阶段，v12 直接结束；调用方须持有锁。"""
+        if self.protocol_version == 20:
+            self._fk_stage = None
+            self._fk_released = True
+            self._fk_release_start = now
+            self._fk_wait_kicker = False
+            self._fk_kicker_ready = False
+        else:
+            self._end_freekick()
 
     def note_kicker_ready(self) -> None:
         """发球方已就位信号（外部判定方如 match_official，或面板操作员）:
@@ -462,6 +559,7 @@ class RefereeSim:
             self._fk_stage = None
             self._fk_wait_kicker = False
             self._fk_kicker_ready = False
+            self._fk_released = False
             if self.secondary_state >= STATE2_DIRECT_FREEKICK:
                 self.secondary_state = STATE2_NORMAL
             self.secondary_sub = 0
@@ -472,6 +570,12 @@ class RefereeSim:
         wait_kicker 模式：GET_READY（stage 1）不看时长——挂起直到收到就位信号
         （或兜底超时 FREEKICK_READY_TIMEOUT）后立即进入 SET；SET 仍保留完整时长。
         """
+        if self._fk_released:
+            if self.state != STATE_PLAYING or not self.enabled:
+                self.cancel_freekick()
+            elif now - self._fk_release_start >= FREEKICK_RELEASE_TIMEOUT:
+                self._end_freekick()
+            return
         if self._fk_stage is None:
             return
         if self.state != STATE_PLAYING or not self.enabled:
@@ -491,23 +595,15 @@ class RefereeSim:
                 self._fk_stage += 1
                 self._fk_stage_start = now
                 if self._fk_stage >= len(FREEKICK_STAGES):
-                    self._fk_stage = None
-                    self.secondary_state = STATE2_NORMAL
-                    self.secondary_sub = 0
-                    self._fk_wait_kicker = False
-                    self._fk_kicker_ready = False
+                    self._finish_freekick_stages(now)
                 continue
             if now - self._fk_stage_start < dur:
                 return
             self._fk_stage_start += dur
             self._fk_stage += 1
             if self._fk_stage >= len(FREEKICK_STAGES):
-                # 时序结束：球已就位，清除二级状态恢复比赛
-                self._fk_stage = None
-                self.secondary_state = STATE2_NORMAL
-                self.secondary_sub = 0
-                self._fk_wait_kicker = False
-                self._fk_kicker_ready = False
+                # 时序结束：球已就位；v12 清除二级状态恢复比赛，v20 先进 RELEASED 放行
+                self._finish_freekick_stages(now)
 
     # -- 进球结算 / 重开仪式 -----------------------------------------------
     def apply_goal(self, our_goals: int, opp_goals: int) -> None:
@@ -530,6 +626,7 @@ class RefereeSim:
             self._fk_stage = None
             self._fk_wait_kicker = False
             self._fk_kicker_ready = False
+            self._fk_released = False
             if self.enabled and self.state == STATE_PLAYING:
                 self.begin_goal_restart()   # RLock 可重入
 
@@ -549,6 +646,7 @@ class RefereeSim:
             self._fk_stage = None
             self._fk_wait_kicker = False
             self._fk_kicker_ready = False
+            self._fk_released = False
             self._gr_wait_ready = bool(self.wait_goal_ready if wait_ready is None
                                        else wait_ready)
             self._gr_ready = False
@@ -633,7 +731,71 @@ class RefereeSim:
 
     # -- 数据包构造 --------------------------------------------------------
     def build_packet(self) -> bytes:
-        """按当前状态构造 688 字节 HL v12 数据包。"""
+        """按当前状态构造数据包：v20 为 158 字节 HSL v20，v12 为 688 字节 HL v12。"""
+        with self._lock:
+            if self.protocol_version == 20:
+                return self._build_packet_v20()
+            return self._build_packet_v12()
+
+    def _v20_state_fields(self) -> tuple:
+        """(gamePhase, state, stopped, setPlay)：v12 二级状态与任意球子阶段 -> v20 字段。
+
+        有 setPlay 时：STOP(sub 0) = PLAYING+stopped（摆球）；GET_READY = READY；SET = SET；
+        RELEASED = PLAYING 且 stopped=0（发球方可踢）。内部 self.state 不变。
+        """
+        phase = V20_PHASE_TIMEOUT if self.secondary_state == STATE2_TIMEOUT else 0
+        state = self.state
+        stopped = 0
+        set_play = SETPLAY_V20.get(self.secondary_state, 0)
+        if set_play and state == STATE_PLAYING and not self._fk_released:
+            sub = max(0, min(2, self.secondary_sub))
+            if sub == 0:
+                stopped = 1
+            else:
+                state = STATE_READY if sub == 1 else STATE_SET
+        return phase, state, stopped, set_play
+
+    def _build_packet_v20(self) -> bytes:
+        """158 字节 HSL v20 包（小端）。"""
+        with self._lock:
+            buf = bytearray(V20_PACKET_SIZE)
+            phase, state, stopped, set_play = self._v20_state_fields()
+            buf[0:4] = GAMECONTROLLER_STRUCT_HEADER
+            buf[4] = HSL_GAMECONTROLLER_STRUCT_VERSION
+            buf[5] = self._packet_number & 0xFF
+            buf[6] = self.players_per_team & 0xFF
+            buf[7] = 0                          # competitionType
+            buf[8] = stopped
+            buf[9] = phase
+            buf[10] = state
+            buf[11] = set_play
+            buf[12] = 1                         # firstHalf
+            buf[13] = self.kick_off_team & 0xFF
+            struct.pack_into("<hh", buf, 14, min(self.secs_remaining, 32767), 0)
+            teams = (
+                (self.team_id, TEAM_CYAN, self.our_score, self.penalize_our_players),
+                (self.opponent_team_id, TEAM_MAGENTA, self.opp_score, self.penalize_opp_players),
+            )
+            for t, (number, colour, score, penalized) in enumerate(teams):
+                q = V20_HEADER_SIZE + t * V20_TEAM_SIZE
+                buf[q] = number & 0xFF
+                buf[q + 1] = colour             # fieldPlayerColour
+                buf[q + 2] = colour             # goalkeeperColour
+                buf[q + 3] = 1                  # goalkeeper player number
+                buf[q + 4] = min(score, 255)
+                # q+5 penaltyShot、q+6..7 singleShots 恒 0
+                struct.pack_into("<H", buf, q + 8, V20_MESSAGE_BUDGET)
+                for j in range(V20_MAX_PLAYERS):
+                    o = q + 10 + j * 3
+                    if j >= self.players_per_team:
+                        buf[o] = PENALTY_SUBSTITUTE_V20
+                    elif (j + 1) in penalized:
+                        buf[o] = PENALTY_MANUAL
+                        buf[o + 1] = 40         # secsTillUnpenalised；o+2 warnings 恒 0
+            return bytes(buf)
+
+    def _build_packet_v12(self) -> bytes:
+        """688 字节 HL v12 数据包。"""
         with self._lock:
             data = HlRoboCupGameControlData()
             ctypes.memset(ctypes.byref(data), 0, ctypes.sizeof(data))
@@ -732,9 +894,9 @@ class RefereeSim:
             with self._lock:
                 if self.auto:
                     self._advance_auto(now)
+                self._advance_clock(now)   # 先走时钟：时间到 FINISHED 后任意球时序随即被取消
                 self._advance_freekick(now)
                 self._advance_goal_restart(now)
-                self._advance_clock(now)
                 enabled = self.enabled
                 self._packet_number = (self._packet_number + 1) & 0xFF
                 packet = self.build_packet() if enabled else None
@@ -768,6 +930,8 @@ class RefereeSim:
                 "secondary_name": SECONDARY_NAMES.get(self.secondary_state, "?"),
                 "secondary_sub": self.secondary_sub,
                 "freekick_stage": self._fk_stage,
+                "freekick_released": self._fk_released,
+                "protocol_version": self.protocol_version,
                 "waiting_kicker": bool(self._fk_wait_kicker and self._fk_stage == 1
                                        and not self._fk_kicker_ready),
                 "kicker_ready": self._fk_kicker_ready,

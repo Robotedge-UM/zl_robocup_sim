@@ -250,7 +250,23 @@ def render_dds(path: Path, host: str, inv: dict, profile: str) -> None:
     path.write_text(DDS_TEMPLATE.format(iface=iface, domain_sections="\n".join(sections)))
 
 
-def render_bridge(path: Path, robots: list[dict], inv: dict) -> None:
+def brain_kick_target(args) -> bool:
+    """up --kick-target brain: each brain's own kick-target publisher (zl_io kick_targets) feeds its robot's
+    t4_kicking, as on the robot, instead of the relay's true attacked goal."""
+    return getattr(args, "kick_target", "sim") == "brain"
+
+
+def brain_kick_target_params(name: str) -> dict:
+    """Brain parameters for --kick-target brain: publisher on, pointed at this robot's zl perception topics.
+    The publisher drops its output when the robot's odometry is older than kick_targets_pose_timeout_sec; the sim
+    publishes no zl odometry (the brain localises from ground truth, always fresh), so that check is lifted here."""
+    return {"zl_io.kick_targets_enable": True,
+            "zl_io.kick_targets_pose_timeout_sec": 1.0e12,
+            "zl_io.goal_dest_topic": f"/{name}/perception/target_destination",
+            "zl_io.goal_normal_topic": f"/{name}/perception/target_goal_normal"}
+
+
+def render_bridge(path: Path, robots: list[dict], inv: dict, kick_target_from_brain: bool = False) -> None:
     """生成 domain_bridge 白名单（域 10 ↔ 域 100）。"""
     domains = inv.get("domains") or {}
     dom10 = int(domains.get("internal", 10))
@@ -276,6 +292,11 @@ def render_bridge(path: Path, robots: list[dict], inv: dict) -> None:
         lines.append(entry(f"/{n}/input/intent", "robot_interfaces/msg/RobotIntent", dom100, dom10, "reliable", 10))
         lines.append(entry(f"/{n}/external/head_control", "robot_interfaces/msg/HeadControl", dom100, dom10, "reliable", 10))
         lines.append(entry(f"/soccer/brain_strategy/{n}", "std_msgs/msg/String", dom100, dom10, "reliable", 10))
+        if kick_target_from_brain:   # the brain's kick target (reliable: robot_rl_manager subscribes reliable)
+            lines.append(entry(f"/{n}/perception/target_destination", "geometry_msgs/msg/Point",
+                               dom100, dom10, "reliable", 10))
+            lines.append(entry(f"/{n}/perception/target_goal_normal", "geometry_msgs/msg/Vector3",
+                               dom100, dom10, "reliable", 10))
         # 10 -> 100（zl 上行 + GT）
         lines.append(entry(f"/{n}/state", "robot_interfaces/msg/RobotState", dom10, dom100, "best_effort", 5))
         lines.append(entry(f"/{n}/driver/joint_states", "robot_interfaces/msg/JointStates", dom10, dom100, "best_effort", 5))
@@ -501,6 +522,8 @@ def role_sim(args, run_dir, pids, xml, host, robots, inv) -> None:
     perception_source = ball_source if ball_source in ("yolo", "fov") else "gt"
     cmd = (f"ros2 launch robocup_sim_bringup relay.launch.py "
            f"robots:={shlex.quote(names)} perception_source:={perception_source}")
+    if brain_kick_target(args):
+        cmd += f" brain_goal_target_robots:={shlex.quote(names)}"
     spawn(pids, "relay", source_command([ROS_SETUP, new_setup], cmd),
           run_dir / "logs/relay.log", env)
 
@@ -620,6 +643,14 @@ def role_brain(args, run_dir, pids, xml, host, robots, inv, roster) -> None:
     team_ids = active_team_ids(roster, robots)
     for r in assigned:
         team_id = robot_team_id(team_ids, r)
+        profile = profiles[str(r.get("team", "A")).upper()]
+        if brain_kick_target(args):   # per-robot topics: one profile per robot
+            team = str(r.get("team", "A")).upper()
+            profile = run_dir / f"brain/sim_profile_{r['name']}.yaml"
+            render_brain_profile(profile, str(match_ip),
+                                 {**FIELDS[getattr(args, "field", DEFAULT_FIELD)]["brain"],
+                                  **parse_brain_params(getattr(args, f"brain_param_{team.lower()}", None)),
+                                  **brain_kick_target_params(r["name"])})
         # 显式固定多机仿真的里程计入口为 legacy：AutoOdom 旁路仅支持单机，
         # 且其全局 /autoodom/selected 不在本仓 bridge 白名单内；仿真使用 zl 原生
         # 每机 /{name}/odometry/odom（legacy_world_position 约定）。
@@ -628,7 +659,7 @@ def role_brain(args, run_dir, pids, xml, host, robots, inv, roster) -> None:
                f"robot_name:={r['name']} team_id:={team_id} "
                f"player_id:={int(r.get('player_id', 1))} role:={r.get('role', 'striker')} "
                f"odom_source:=legacy "
-               f"sim_profile:={shlex.quote(str(profiles[str(r.get('team', 'A')).upper()]))}")
+               f"sim_profile:={shlex.quote(str(profile))}")
         spawn(pids, f"brain:{r['name']}", source_command([ROS_SETUP, str(setups[r['name']])], cmd),
               run_dir / f"logs/brain_{r['name']}.log", env)
 
@@ -636,7 +667,7 @@ def role_brain(args, run_dir, pids, xml, host, robots, inv, roster) -> None:
 def role_boundary(args, run_dir, pids, xml, host, robots, inv) -> None:
     new_setup = str(ROOT / "install/setup.bash")
     bridge_yaml = run_dir / "bridge/domain_bridge.yaml"
-    render_bridge(bridge_yaml, robots, inv)
+    render_bridge(bridge_yaml, robots, inv, brain_kick_target(args))
     # domain_bridge 同时需要两个域；环境用同一份 cluster XML。
     env = shell_env(xml, int((inv.get("domains") or {}).get("internal", 10)), run_dir)
     cmd = f"ros2 run domain_bridge domain_bridge {shlex.quote(str(bridge_yaml))}"
@@ -680,9 +711,11 @@ def role_match(args, run_dir, pids, xml, host, robots, inv, roster) -> None:
         match_ip = host_cfg.get("address", "127.0.0.1")
         match_cfg = roster.get("match") or {}
         per_team = int(match_cfg.get("players_per_team", 3))
+        # the repo's built-in node decodes HL v12; the brain workspace's own node decodes v20
+        gc_version = 12 if overlay is None else 20
         cmd = (f"python3 {shlex.quote(str(ui))} --target {match_ip} "
                f"--team-id {team_ids[our]} --opponent-team-id {team_ids[opp]} "
-               f"--players-per-team {per_team}")
+               f"--players-per-team {per_team} --gc-version {gc_version}")
         spawn(pids, "referee_ui", ["bash", "-c", f"exec {cmd}"],
               run_dir / "logs/referee_ui.log", os.environ.copy())
 
@@ -1019,6 +1052,11 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument("--ball-source", default="gt", choices=["gt", "yolo", "fov"],
                     help="gt = relay ground truth；fov = GT only while the ball is in the "
                          "head-camera FOV；yolo = head-camera YOLO ball/opponents")
+    up.add_argument("--kick-target", default="sim", choices=["sim", "brain"],
+                    help="where t4_kicking's target (perception/target_destination, target_goal_normal) comes from: "
+                         "sim = the relay's true attacked goal (default); brain = each brain's own kick-target "
+                         "publisher, as on the robot, so brain aim overrides (keeper clearance, set-play aims) "
+                         "steer the RL kick")
     up.add_argument("--yolo", action="store_true",
                     help="shorthand for --ball-source yolo: every robot's perception comes from its head-camera "
                          "YOLO, and /<r>/soccer/debug/detection_img (robot-style annotated image) is published "

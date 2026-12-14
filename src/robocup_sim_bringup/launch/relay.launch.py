@@ -29,6 +29,10 @@ def generate_launch_description():
             "goal_normal_outward", default_value="true",
             description="perception/target_goal_normal = outward normal of the attacked goal "
                         "(zl_robot convention); false = the attack direction itself"),
+        DeclareLaunchArgument(
+            "brain_goal_target_robots", default_value="",
+            description="robots whose perception/target_destination and target_goal_normal come from their "
+                        "brain's kick-target publisher instead of this relay (space-separated)"),
         DeclareLaunchArgument("fov_h_deg", default_value="89.0"),
         DeclareLaunchArgument("fov_v_deg", default_value="58.0"),
         DeclareLaunchArgument(
@@ -53,6 +57,7 @@ def generate_launch_description():
                 "fov_h_deg": LaunchConfiguration("fov_h_deg"),
                 "fov_v_deg": LaunchConfiguration("fov_v_deg"),
                 "ball_frame": LaunchConfiguration("ball_frame"),
+                "brain_goal_target_robots": LaunchConfiguration("brain_goal_target_robots"),
             }],
         ),
     ])

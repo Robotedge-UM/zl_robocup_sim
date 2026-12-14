@@ -547,6 +547,11 @@ about 95 s wall. A drill with `--keeper-drill 3 --shot-approach 3` takes about 6
 - The grader works from the 10 Hz trace; a few shots may come out `open` or `not in trace`. Those are left out of the
   paired test.
 - Both teams share workspace A's GameController receiver; this is why their GameController messages must match.
+- By default the RL kick (`t4_kicking`) aims at the true attacked goal, which the relay publishes. A brain that
+  re-aims the kick through its kick-target publisher (`setKickAim`, e.g. keeper clearance or a set-play pass) has no
+  effect there. To test such aims, start with `./robocup_sim up --kick-target brain ...`. Each brain then publishes
+  its robot's `perception/target_destination` and `target_goal_normal` from its own pose, as on the robot, and the
+  relay stops publishing them. The aim then also follows the brain's localisation error.
 
 ## Adjust benchmark scenarios
 

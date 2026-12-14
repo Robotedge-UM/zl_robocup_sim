@@ -114,6 +114,7 @@ FIELDS = {
                   GOAL_KICK_X=5.80, GOAL_KICK_HALF_Y=2.0, HARD_X=10.0, HARD_Y=7.0),
 }
 BALL_STALE = 1.5            # 球位静默视为数据断流
+BALL_MOVED_DIST = 0.30      # 任意球放行后球离开摆球点超过该值即发 ball_in_play m
 NAV_MAX_AGE = 0.5           # 触球判定只采信该时延内的机身位姿
 
 # ---- 触球判定 ----
@@ -133,8 +134,11 @@ SPAWN_INTERVAL = 0.15       # 摆球重发间隔 s
 TICK = 0.05                 # 判定节拍 s
 
 # ---- 发球方就位放行（防"没到位就 SET→PLAYING 后仓促触球再出界"）----
+SNAP_FRESH = 2.5             # 裁判机快照新鲜度上限 s
+HOLD_SNAP_GRACE = 3.0        # 判罚后多久才信“任意球已结束”的快照 s（给 POST 入队/生效留时间）
 HOLD_DIST = 1.20            # 就位判定：发球方任一机器人距球 < 该值即发 kicker_ready 放行 m
 
+STATE2_DIRECT_FREEKICK = 4   # 二级状态 >=4 为任意球类（含出界判罚 7/8/9）
 STATE2_THROW_IN = 9
 STATE2_GOAL_KICK = 8
 STATE2_CORNER_KICK = 7
@@ -188,6 +192,7 @@ class RefereeLink:
         self.q = queue.Queue()
         self.snap = None            # 最近一次 /api/snapshot
         self.snap_t = 0.0
+        self.fast_poll = False      # fk_hold 期间由 MatchOfficial 置位：快照 0.5s 轮询
         self.reachable = False
         self.ok_count = 0
         self.fail_count = 0
@@ -208,6 +213,9 @@ class RefereeLink:
     def enqueue_kicker_ready(self, ctx):
         self.q.put(("kicker_ready", {"cmd": "kicker_ready"}, ctx))
 
+    def enqueue_ball_in_play(self, ctx):
+        self.q.put(("ball_in_play", {"cmd": "ball_in_play"}, ctx))
+
     def enqueue_goal(self, side, ctx):
         self.q.put(("goal", {"cmd": "goal", "side": side}, ctx))
 
@@ -223,7 +231,7 @@ class RefereeLink:
         last_snap = 0.0
         while not self._stop.is_set():
             now = time.time()
-            if now - last_snap >= 1.0:
+            if now - last_snap >= (0.5 if self.fast_poll else 1.0):
                 self._fetch_snapshot()
                 last_snap = now
             try:
@@ -462,6 +470,7 @@ class MatchOfficial:
         self._service_spawn(now)
         self._sample_frame(now)
         self._maybe_signal_kicker_ready(now)
+        self._maybe_signal_ball_in_play(now)
 
         # 球位/触球频率统计（2s 窗）
         if now - self._hz_t >= 2.0:
@@ -581,6 +590,41 @@ class MatchOfficial:
         self.referee.enqueue_kicker_ready(h["ctx"])
         self.log_event("out", f"发球方已就位（最近距球 {d_min:.2f}m）→ 通知裁判机放行进入 SET")
 
+    def _maybe_signal_ball_in_play(self, now):
+        """球已被踢动：仅在裁判机已进入 RELEASED（快照 freekick_released）后才开始判，
+        以首次看到 RELEASED 时刻的球位为基准，球离开基准超过 BALL_MOVED_DIST 即通知
+        referee_ui 结束放行阶段（{"cmd":"ball_in_play"}），一次性（moved 置位去重）。
+        GET_READY/SET 期间的碰动不会消耗信号；快照显示任意球已结束则清除 fk_hold。
+        """
+        h = self.fk_hold
+        link = self.referee
+        link.fast_poll = h is not None and not h.get("moved")   # hold 期间加快快照轮询
+        if h is None or h.get("moved"):
+            return
+        snap = link.snap
+        fresh = snap is not None and link.reachable and time.time() - link.snap_t <= SNAP_FRESH
+        if fresh and snap.get("secondary_state", 0) < STATE2_DIRECT_FREEKICK \
+                and link.snap_t > h["at"] + HOLD_SNAP_GRACE:
+            self.fk_hold = None         # 任意球已结束（超时/人工打断），防残留 hold 误发
+            return
+        if not h.get("ready"):
+            return
+        if not (fresh and snap.get("freekick_released")):
+            h["rel_pos"] = None         # 尚未放行（或已离开 RELEASED）：不武装
+            return
+        if self.spawn_target:               # 摆球未完成前不判
+            return
+        if not self.ball or now - self.ball[3] > BALL_STALE:
+            return
+        if h.get("rel_pos") is None:
+            h["rel_pos"] = (self.ball[0], self.ball[1])
+            return
+        if math.hypot(self.ball[0] - h["rel_pos"][0], self.ball[1] - h["rel_pos"][1]) <= BALL_MOVED_DIST:
+            return
+        h["moved"] = True
+        self.referee.enqueue_ball_in_play(h["ctx"])
+        self.log_event("out", "球已被踢动 → 通知裁判机结束任意球放行阶段")
+
     def _check_lines(self, now):
         x, y, z = self.ball[0], self.ball[1], self.ball[2]
 
@@ -680,7 +724,8 @@ class MatchOfficial:
                               f"（secondary={secondary}, source={source}）")
         self.referee.enqueue_freekick(secondary, side, f"{label}→{kick_team}队")
         self.fk_hold = {"secondary": secondary, "side": side,
-                        "ctx": f"{label}→{kick_team}队", "at": now, "ready": False}
+                        "ctx": f"{label}→{kick_team}队", "at": now, "ready": False,
+                        "spot": (px, py), "moved": False}
 
     def _on_goal(self, now, x, y):
         # 球进 x<0 门时：our_side=a 则我方得分，否则对方得分
@@ -799,7 +844,7 @@ class MatchOfficial:
             self.referee.enqueue_freekick(secondary, team, f"手动{label}→{'我方' if team == 'our' else '对方'}")
             self.fk_hold = {"secondary": secondary, "side": team,
                             "ctx": f"手动{label}→{'我方' if team == 'our' else '对方'}",
-                            "at": now, "ready": False}
+                            "at": now, "ready": False, "spot": (px, py), "moved": False}
             self.counters["manual"] += 1
             self.judge_state = "out_locked"
             self.lock_until = now + OUT_LOCK
