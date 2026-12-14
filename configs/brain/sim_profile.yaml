@@ -15,6 +15,9 @@ brain_node:
       goal_line_x: 11.0
       kick_targets_field_bound_x: 12.0
       kick_targets_field_bound_y: 8.0
+    robot:
+      # The relay publishes exact zl odometry (/<robot>/odometry/odom, no slip), so no real-robot slip correction.
+      odom_factor: 1.0
     comm:
       multi_instance: true
     game:

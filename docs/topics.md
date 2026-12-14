@@ -28,7 +28,7 @@
 | `/<r>/state` | robot_interfaces/RobotState | zl → brain |
 | `/<r>/rl_manager/status` | robot_interfaces/RlManagerStatus | zl → brain |
 | `/<r>/router/active_intent` | robot_interfaces/RobotIntent | zl → brain |
-| `/<r>/odometry/odom` | nav_msgs/Odometry | zl（可选） |
+| `/<r>/odometry/odom` | nav_msgs/Odometry | sim_relay_node → brain (world-axis displacement + yaw since start) |
 | `/<r>/recovery_state` | std_msgs/UInt8MultiArray | zl（可选） |
 | `/<r>/cmd_vel` | geometry_msgs/Twist | brain → zl |
 | `/<r>/input/intent` | robot_interfaces/RobotIntent | brain → zl |
