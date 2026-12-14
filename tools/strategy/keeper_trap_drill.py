@@ -74,7 +74,7 @@ RANGE_PARAM = "strategy.gk_trap_max_range_m"
 TRAP_EXTRA_S = 12.0     # a trap still running when the watch ends may run this much longer (hand-back is captured)
 FALL_ALT = 0.55
 BALL_Z = 0.11
-TRAP_LABEL = "z01_trap v1.2"
+TRAP_LABEL = os.environ.get("KTD_TRAP_LABEL", "z01_trap v1.2")  # name of the installed trap policy, shown in the video / summary
 CONDS = ("off", "on")
 COND_TEXT = {"off": "trap OFF (normal keeper)", "on": f"trap ON ({TRAP_LABEL})"}
 OUTCOME_TEXT = {"goal": "GOAL", "saved-deflected": "SAVED (deflected)", "trapped-controlled": "TRAPPED (controlled)",
@@ -925,11 +925,14 @@ def result_time(r: dict, t_shot_clip: float, dur: float) -> float:
 
 
 def render_pair(n: int, rows: dict[str, dict], out: Path, workspaces: Path, tmp: Path, half: tuple[int, int],
-                dst: Path) -> Path | None:
+                dst: Path, cols: tuple[str, str] = CONDS, labels: dict[str, str] | None = None) -> Path | None:
+    """One segment, two columns ``cols`` (keys of ``rows``; default trap OFF | ON). A row may carry ``_dir`` = the run dir it came from
+    (``--vs-compare``: the earlier run's ON trial on the left)."""
+    labels = labels or COND_TEXT
     clips = {}
-    for cond in CONDS:
+    for cond in cols:
         r = rows.get(cond)
-        c = render_side(r, out, workspaces, half) if r and r.get("outcome") != "error" else None
+        c = render_side(r, r.get("_dir", out), workspaces, half) if r and r.get("outcome") != "error" else None
         if c is None:
             return None
         clips[cond] = c
@@ -938,7 +941,7 @@ def render_pair(n: int, rows: dict[str, dict], out: Path, workspaces: Path, tmp:
     hw, hh = half
     top, bottom = 90, 56
     flt, inputs = [], []
-    for i, cond in enumerate(CONDS):
+    for i, cond in enumerate(cols):
         raw, dur, ts, _ = clips[cond]
         pad = longest - dur
         chain = f"[{i}:v]fps={hl.FPS},scale={hw}:{hh},setsar=1"
@@ -948,22 +951,23 @@ def render_pair(n: int, rows: dict[str, dict], out: Path, workspaces: Path, tmp:
         inputs += ["-i", str(raw)]
     flt.append(f"[v0][v1]hstack=inputs=2,pad={2 * hw}:{hh + top + bottom}:0:{top}:color=0x0e1621[hs]")
     parts = []
-    for i, cond in enumerate(CONDS):
+    for i, cond in enumerate(cols):
         r = rows[cond]
         _, dur, ts, _ = clips[cond]
         x0 = i * hw
-        t = lambda nm, s: hl.textfile(tmp, f"{r['name']}.{nm}", s)
-        parts.append(f"drawtext={f}textfile='{t('lab', COND_TEXT[cond])}':x={x0}+({hw}-text_w)/2:y=14:fontsize=34:"
-                     f"fontcolor={'0xbfd3e6' if cond == 'off' else '0xffe28a'}:expansion=none")
+        t = lambda nm, s, c=cond, r=r: hl.textfile(tmp, f"{c}.{r['name']}.{nm}", s)
+        trap_side = cond != "off"
+        parts.append(f"drawtext={f}textfile='{t('lab', labels[cond])}':x={x0}+({hw}-text_w)/2:y=14:fontsize=34:"
+                     f"fontcolor={'0xbfd3e6' if i == 0 else '0xffe28a'}:expansion=none")
         tr = result_time(r, ts, dur)
         good = r["outcome"] in GOOD
         res_text = OUTCOME_TEXT.get(r["outcome"], r["outcome"])
-        if cond == "on" and r.get("release"):
+        if trap_side and r.get("release"):
             res_text = ("TRAPPED" if r["outcome"] == "trapped-controlled" else res_text) + f" \u2192 released ({r['release']})"
         parts.append(f"drawtext={f}textfile='{t('res', res_text)}':x={x0}+({hw}-text_w)/2:"
                      f"y=52:fontsize=30:fontcolor={'0x7CFC9A' if good else '0xff7a6b'}:{'box=1:boxcolor=black@0.5:boxborderw=6:'}"
                      f"expansion=none:enable='gte(t,{tr:.2f})'")
-        if cond == "on" and r.get("t_trap_on") is not None:
+        if trap_side and r.get("t_trap_on") is not None:
             ta = ts + r["t_trap_on"]
             tb = ts + (r["t_trap_off"] if r.get("t_trap_off") is not None else dur)
             parts.append(f"drawtext={f}textfile='{t('trap', 'z01_trap ACTIVE')}':x={x0}+(({hw}-text_w)/2):y={top}+{hh}-text_h-14:"
@@ -983,7 +987,12 @@ def render_pair(n: int, rows: dict[str, dict], out: Path, workspaces: Path, tmp:
     return dst
 
 
-def render(trials: list[dict], out: Path, workspaces: Path, a) -> Path:
+def render(trials: list[dict], out: Path, workspaces: Path, a, prev: list[dict] | None = None) -> Path:
+    """Title card, one two-column segment per shot, results card. ``a.vs_compare`` (needs ``prev`` = the ``--compare`` run): the columns
+    are that run's trap-ON trial (left) and this run's (right) instead of OFF | ON."""
+    vs = bool(getattr(a, "vs_compare", False) and prev)
+    cols = ("prev", "on") if vs else CONDS
+    labels = {"prev": f"{a.compare_label}", "on": TRAP_LABEL} if vs else COND_TEXT
     half = (960, 540)
     size = (2 * half[0], half[1] + 90 + 56)
     segs = []
@@ -992,13 +1001,14 @@ def render(trials: list[dict], out: Path, workspaces: Path, a) -> Path:
     with tempfile.TemporaryDirectory() as t:
         tmp = Path(t)
         png = tmp / "title.png"
-        card([("Keeper vs the same shots: z01_trap OFF, then ON", 50, "white"),
+        card([((f"Keeper vs the same shots: {a.compare_label} vs {TRAP_LABEL}" if vs else "Keeper vs the same shots: z01_trap OFF, then ON"), 50, "white"),
               (f"Brain {Path(a.brain_ws).name} (keeper-trap), zl_robot 1.2.28 + z01_trap v1.2, MuJoCo robocup_sim", 28, "0xbfd3e6"),
               ("", 20, "white"),
               ((f"One Z01 goalkeeper on its goal line, in PLAY. {a.shots} ground shots, {a.speed} m/s, from the halfway line: "
                 f"{a.origins} origins left to right, each at the left then the right corner." if a.geometry == "halfline" else
                 f"One Z01 goalkeeper on its goal line, in PLAY. {a.shots} seeded ground shots, {a.speed} m/s, from 3-6 m out."), 28, "white"),
-              ("Left: strategy.gk_trap_enable = false (normal keeper).  Right: true (z01_trap stops the ball, then the keeper clears)."
+              ((f"Both sides: strategy.gk_trap_enable = true.  Left: {a.compare_label}.  Right: {TRAP_LABEL}." if vs else
+                "Left: strategy.gk_trap_enable = false (normal keeper).  Right: true (z01_trap stops the ball, then the keeper clears).")
                + (f"  Trap range gate gk_trap_max_range_m = {a.range_read:g} m." if getattr(a, "range_read", None) is not None else ""),
                26, "0xffe28a"),
               ("Each segment: the same shot on both sides, camera behind the goal, outcome captioned per side.", 28, "white")],
@@ -1009,18 +1019,37 @@ def render(trials: list[dict], out: Path, workspaces: Path, a) -> Path:
         byn: dict[int, dict[str, dict]] = {}
         for r in trials:
             byn.setdefault(r["n"], {})[r["cond"]] = r
+        if vs:
+            cdir = Path(a.compare).resolve()
+            for r in prev:
+                if r["cond"] == "on" and r["n"] in byn:
+                    byn[r["n"]]["prev"] = {**r, "_dir": cdir}
         for n in sorted(byn):
-            dst = work / f"pair{n:02d}.mp4"
-            p = render_pair(n, byn[n], out, workspaces, tmp, half, dst)
+            dst = work / (f"vs{n:02d}.mp4" if vs else f"pair{n:02d}.mp4")
+            p = render_pair(n, byn[n], out, workspaces, tmp, half, dst, cols, labels)
             if p:
                 segs.append(p)
             else:
                 print(f"[ktd] shot {n}: no replay for one side, skipped in the video", flush=True)
         png = tmp / "summary.png"
-        lines = [("Results: same shots, trap OFF vs ON", 44, "white"), ("", 14, "white")]
-        lines += [(s, 26, "white") for s in summary_lines(trials)]
-        lines += [("", 14, "white")]
-        for n in sorted(byn):
+        if vs:
+            lines = [(f"Results: same shots, {a.compare_label} vs {TRAP_LABEL}", 44, "white"), ("", 14, "white")]
+            for lab, rs in ((a.compare_label, [r for r in prev if r["cond"] == "on"]), (TRAP_LABEL, [r for r in trials if r["cond"] == "on"])):
+                cnt = {}
+                for r in rs:
+                    cnt[r["outcome"]] = cnt.get(r["outcome"], 0) + 1
+                lines.append((f"{lab}: goals {cnt.get('goal', 0)}/{len(rs)}, stopped {sum(cnt.get(k, 0) for k in GOOD)}/{len(rs)}  ("
+                              + ", ".join(f"{k} {v}" for k, v in sorted(cnt.items())) + ")", 26, "white"))
+            lines += [("", 14, "white")]
+            for n in sorted(byn):
+                pv, on = byn[n].get("prev", {}), byn[n].get("on", {})
+                lines.append((f"shot {n}: {on.get('speed', 0):.1f} m/s  {a.compare_label}: {pv.get('outcome', '-'):<19} {TRAP_LABEL}: {on.get('outcome', '-')}",
+                              22, "0xbfd3e6"))
+        else:
+          lines = [("Results: same shots, trap OFF vs ON", 44, "white"), ("", 14, "white")]
+          lines += [(s, 26, "white") for s in summary_lines(trials)]
+          lines += [("", 14, "white")]
+          for n in sorted(byn):
             off, on = byn[n].get("off", {}), byn[n].get("on", {})
             lines.append((f"shot {n}: {off.get('speed', 0):.1f} m/s  OFF {off.get('outcome', '-'):<19} ON {on.get('outcome', '-')}"
                           + (f" (trap +{on['t_trap_on']:.2f} s)" if on.get("t_trap_on") is not None else ""), 22, "0xbfd3e6"))
@@ -1028,7 +1057,7 @@ def render(trials: list[dict], out: Path, workspaces: Path, a) -> Path:
         summ = work / "summary.mp4"
         hl.ffmpeg("-loop", "1", "-framerate", str(hl.FPS), "-i", str(png), "-t", "9", "-vf", "format=yuv420p", *hl.ENC, str(summ))
         segs.append(summ)
-        comp = out / "keeper_trap_drill.mp4"
+        comp = out / ("keeper_trap_drill_vs.mp4" if vs else "keeper_trap_drill.mp4")
         hl.concat(segs, comp)
     return comp
 
@@ -1063,6 +1092,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--on-note", default=None, help='extra words for the ON label, e.g. "early release"')
     ap.add_argument("--compare", default=None, metavar="DIR", help="an earlier run dir: its ON block is shown as a third column")
     ap.add_argument("--compare-label", default="previous ON")
+    ap.add_argument("--vs-compare", action="store_true", help="video: the --compare run's trap-ON trials (left) vs this run's (right), no OFF column")
     ap.add_argument("--container", default=os.environ.get("ZL_CONTAINER", "zl-trap-sim"))
     ap.add_argument("--runtime", default=os.environ.get("ZL_RUNTIME", str(Path.home() / ".cache/zl_robot/1.2.28-robotedge")))
     ap.add_argument("--no-bringup", action="store_true", help="drive the sim that is already up; leave it up")
@@ -1116,7 +1146,7 @@ def main(argv: list[str] | None = None) -> int:
     if not a.render_only:
         link_models(out)
     if not a.no_render:
-        print(f"[ktd] {render(trials, out, workspaces, a)}")
+        print(f"[ktd] {render(trials, out, workspaces, a, prev)}")
     return 0
 
 
