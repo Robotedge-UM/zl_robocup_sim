@@ -86,35 +86,35 @@
     <geom name="penalty_spot_oppo" type="cylinder" pos="4.9000 0 0.002" size="0.06 0.001" material="line_mat" contype="0" conaffinity="0" group="2" />
     <body name="goal_oppo_group" pos="7.0200 0 0" euler="0 0 3.1416">
       <body name="goal_left_post" pos="0 1.30 0">
-        <geom type="capsule" fromto="0 0 0  0 0 1.20" size="0.025" material="goal_post_mat" />
+        <geom type="capsule" fromto="0 0 0  0 0 1.60" size="0.025" material="goal_post_mat" />
       </body>
       <body name="goal_right_post" pos="0 -1.30 0">
-        <geom type="capsule" fromto="0 0 0  0 0 1.20" size="0.025" material="goal_post_mat" />
+        <geom type="capsule" fromto="0 0 0  0 0 1.60" size="0.025" material="goal_post_mat" />
       </body>
-      <body name="goal_crossbar" pos="0 0 1.20">
+      <body name="goal_crossbar" pos="0 0 1.60">
         <geom type="capsule" fromto="0 -1.30 0  0 1.30 0" size="0.025" material="goal_post_mat" />
       </body>
-      <body name="goal_net" pos="-0.225 0 0.60">
-        <geom name="goal_net_back" type="box" pos="-0.225 0 0" size="0.02 1.30 0.60" rgba="0.95 0.95 0.95 0.3" condim="3" />
-        <geom name="goal_net_top" type="box" pos="0 0 0.60" size="0.22 1.30 0.01" rgba="0.95 0.95 0.95 0.3" />
-        <geom name="goal_net_l" type="box" pos="0 -1.30 0" size="0.22 0.01 0.60" rgba="0.95 0.95 0.95 0.3" />
-        <geom name="goal_net_r" type="box" pos="0 1.30 0" size="0.22 0.01 0.60" rgba="0.95 0.95 0.95 0.3" />
+      <body name="goal_net" pos="-0.225 0 0.80">
+        <geom name="goal_net_back" type="box" pos="-0.225 0 0" size="0.02 1.30 0.80" rgba="0.95 0.95 0.95 0.3" condim="3" />
+        <geom name="goal_net_top" type="box" pos="0 0 0.80" size="0.22 1.30 0.01" rgba="0.95 0.95 0.95 0.3" />
+        <geom name="goal_net_l" type="box" pos="0 -1.30 0" size="0.22 0.01 0.80" rgba="0.95 0.95 0.95 0.3" />
+        <geom name="goal_net_r" type="box" pos="0 1.30 0" size="0.22 0.01 0.80" rgba="0.95 0.95 0.95 0.3" />
       </body>
     </body>
     <body name="goal_self_post_l" pos="-7.0200 1.30 0">
-      <geom type="capsule" fromto="0 0 0  0 0 1.20" size="0.025" material="goal_post_mat" />
+      <geom type="capsule" fromto="0 0 0  0 0 1.60" size="0.025" material="goal_post_mat" />
     </body>
     <body name="goal_self_post_r" pos="-7.0200 -1.30 0">
-      <geom type="capsule" fromto="0 0 0  0 0 1.20" size="0.025" material="goal_post_mat" />
+      <geom type="capsule" fromto="0 0 0  0 0 1.60" size="0.025" material="goal_post_mat" />
     </body>
-    <body name="goal_self_crossbar" pos="-7.0200 0 1.20">
+    <body name="goal_self_crossbar" pos="-7.0200 0 1.60">
       <geom type="capsule" fromto="0 -1.30 0  0 1.30 0" size="0.025" material="goal_post_mat" />
     </body>
-    <body name="goal_self_net" pos="-7.0200 0 0.60">
-      <geom type="box" pos="-0.45 0 0" size="0.02 1.30 0.60" rgba="0.95 0.95 0.95 0.3" condim="3" />
-      <geom type="box" pos="-0.225 0 0.60" size="0.22 1.30 0.01" rgba="0.95 0.95 0.95 0.3" />
-      <geom type="box" pos="-0.225 -1.30 0" size="0.22 0.01 0.60" rgba="0.95 0.95 0.95 0.3" />
-      <geom type="box" pos="-0.225 1.30 0" size="0.22 0.01 0.60" rgba="0.95 0.95 0.95 0.3" />
+    <body name="goal_self_net" pos="-7.0200 0 0.80">
+      <geom type="box" pos="-0.45 0 0" size="0.02 1.30 0.80" rgba="0.95 0.95 0.95 0.3" condim="3" />
+      <geom type="box" pos="-0.225 0 0.80" size="0.22 1.30 0.01" rgba="0.95 0.95 0.95 0.3" />
+      <geom type="box" pos="-0.225 -1.30 0" size="0.22 0.01 0.80" rgba="0.95 0.95 0.95 0.3" />
+      <geom type="box" pos="-0.225 1.30 0" size="0.22 0.01 0.80" rgba="0.95 0.95 0.95 0.3" />
     </body>
     <body name="soccer_ball" pos="0.0000 0.0000 0.1100">
       <freejoint name="ball_free_joint" />
