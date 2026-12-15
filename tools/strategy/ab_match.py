@@ -505,8 +505,8 @@ def main() -> None:
                          "chosen shots")
     ap.add_argument("--shot-approach", type=float, default=1.5, metavar="M_S",
                     help="keeper drill: speed the ball is rolled to each shot's start, m/s (0 = placed there at once)")
-    ap.add_argument("--shot-origin", choices=("wide", "half"), default="wide",
-                    help="keeper drill shot origins: wide (diagonal) or half (anywhere in team A's half)")
+    ap.add_argument("--shot-origin", choices=("wide", "half", "field"), default="wide",
+                    help="keeper drill shot origins: wide (diagonal), half (anywhere in team A's half) or field (anywhere on the pitch)")
     ap.add_argument("--shot-settle", type=float, default=0.5, metavar="S",
                     help="keeper drill: seconds the ball rests at its origin before the shot (the keeper lines up)")
     ap.add_argument("--shot-speed", default="4-6", metavar="SPEED",
