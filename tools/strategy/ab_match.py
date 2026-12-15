@@ -320,9 +320,9 @@ def _run(a, n: int, tag: str) -> None:
         f"A={brain_label(a.brain_a)} B={brain_label(a.brain_b)}")
     # --no-match leaves out the built-in referee_ui, match_manager and HL v12 game_controller node
     ros = ("--roster", str(roster_path))
-    sim("up", "--role", "control", *ros, *head)
+    sim("up", "--field", "small", "--role", "control", *ros, *head)
     seed_args = ["--seed", str(a.seed)] if a.seed else []
-    sim("up", "--role", "sim", "--no-match", *ros, *head, *seed_args)
+    sim("up", "--field", "small", "--role", "sim", "--no-match", *ros, *head, *seed_args)
     if a.brain_config:
         install_brain_config(a.brain_config)
     brain_args = ["--brain-ws-a", str(a.brain_a)]
@@ -331,7 +331,7 @@ def _run(a, n: int, tag: str) -> None:
     for team in ("a", "b"):
         for kv in getattr(a, f"brain_param_{team}") or []:
             brain_args += [f"--brain-param-{team}", kv]
-    sim("up", "--role", "brain", *ros, *brain_args)
+    sim("up", "--field", "small", "--role", "brain", *ros, *brain_args)
     # the brains' GameController receiver (v20 or v12 on 3838) publishes /soccer/game_controller with their messages
     bg("ros2 run brain game_controller_node --ros-args -p port:=3838 -p enable_ip_white_list:=false",
        out_dir / f"{tag}.receiver.log", 100, overlay=a.brain_a)

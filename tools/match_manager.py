@@ -110,7 +110,7 @@ HARD_X, HARD_Y = 14.0, 10.0 # 球飞出仿真范围兜底（草地 26x18 外沿�
 FIELDS = {
     "large": dict(FIELD_HALF_LEN=11.0, FIELD_HALF_WID=7.0, GOAL_MOUTH_Z=1.8, LINE_Z=2.0,
                   GOAL_KICK_X=9.80, GOAL_KICK_HALF_Y=2.5, HARD_X=14.0, HARD_Y=10.0),
-    "small": dict(FIELD_HALF_LEN=7.0, FIELD_HALF_WID=4.5, GOAL_MOUTH_Z=1.3, LINE_Z=1.5,
+    "small": dict(FIELD_HALF_LEN=7.0, FIELD_HALF_WID=4.5, GOAL_MOUTH_Z=1.7, LINE_Z=1.9,
                   GOAL_KICK_X=5.80, GOAL_KICK_HALF_Y=2.0, HARD_X=10.0, HARD_Y=7.0),
 }
 BALL_STALE = 1.5            # 球位静默视为数据断流

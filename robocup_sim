@@ -37,7 +37,7 @@ RUNTIME = ROOT / "runtime"
 ROS_SETUP = "/opt/ros/humble/setup.bash"
 
 # up --field: the pitch, set the same everywhere (sim model and spawn, brain field preset, match manager).
-# small = 14 x 9 m (goal lines x = +-7.02), the default; large = 22 x 14 m (x = +-11.02).
+# small = 14 x 9 m (goal lines x = +-7.02); large = 22 x 14 m (x = +-11.02), the default.
 FIELDS = {
     "small": {
         "xml": "Z01_std_robocup.xml",
@@ -58,7 +58,7 @@ FIELDS = {
                   "zl_io.kick_targets_field_bound_x": 12.0, "zl_io.kick_targets_field_bound_y": 8.0},
     },
 }
-DEFAULT_FIELD = "small"
+DEFAULT_FIELD = "large"
 DEFAULT_ROSTER = ROOT / "roster.yaml"
 DEFAULT_INVENTORY = ROOT / "inventory.yaml"
 DEFAULT_ZL_ROOT = "~/zl_robot"
@@ -1024,7 +1024,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "YOLO, and /<r>/soccer/debug/detection_img (robot-style annotated image) is published "
                          "for the match manager's Camera tab / tools/rerun_camera.py")
     up.add_argument("--field", default=DEFAULT_FIELD, choices=sorted(FIELDS),
-                    help="pitch: small = 14 x 9 m (default), large = 22 x 14 m; sets the sim model and spawn "
+                    help="pitch: small = 14 x 9 m, large = 22 x 14 m (default); sets the sim model and spawn "
                          "points, the brains' field preset and the match manager together")
     up.add_argument("--yolo-model", default=None,
                     help="覆盖 yolo-config 的 model_path（默认用仓库内权重）")
