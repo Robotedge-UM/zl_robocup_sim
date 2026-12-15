@@ -5,7 +5,8 @@ Runs on the internal domain (10), beside match_manager, and moves the ball the w
 (/sim/set_ball_pose, /sim/set_ball_twist). It reads the referee panel (gc_ui /api/snapshot on :8090) and counts
 only open play (PLAYING, no set play); every --every seconds of it, it fires a ground shot, alternating left and right:
 
-  origin  2.5-4.5 m out from team A's goal line, 2.6-3.6 m wide (the touch lines are at 4.5 m)
+  origin  2.5-4.5 m out from team A's goal line, 2.6-3.6 m wide (the touch lines are at 4.5 m); --origin half: anywhere
+          in team A's half (1.5-6.5 m out, up to 4 m wide), aimed anywhere inside the posts
   target  the far half of the goal mouth, 0.2-1.05 m from the centre (posts at 1.3 m)
   speed   --speed: 5 (fixed), 3-6 (random in range) or 2,3,4,5 (each in turn, once from each side); default 4-6 m/s
 
@@ -83,10 +84,16 @@ def speed_picker(spec: str, seed: int):
     return lambda n: float(spec)
 
 
-def plan_shot(rng: random.Random, side: int, speed: float) -> dict:
-    """side +1 = from team A's left (+y in team A's frame, as its keeper faces +x), -1 = from its right."""
-    ox, oy = GOAL_X + rng.uniform(2.5, 4.5), side * rng.uniform(2.6, 3.6)
-    ty = -side * rng.uniform(0.2, POST_Y - 0.25)
+def plan_shot(rng: random.Random, side: int, speed: float, origin: str = "wide") -> dict:
+    """side +1 = from team A's left (+y in team A's frame, as its keeper faces +x), -1 = from its right.
+    origin "wide": 2.5-4.5 m out, 2.6-3.6 m wide, aimed at the far half of the goal; "half": anywhere in team A's half
+    (1.5-6.5 m out from the goal line, 0-4 m off the middle), aimed anywhere inside the posts (0.2 m in)."""
+    if origin == "half":
+        ox, oy = GOAL_X + rng.uniform(1.5, 6.5), side * rng.uniform(0.0, 4.0)
+        ty = rng.uniform(-(POST_Y - 0.2), POST_Y - 0.2)
+    else:
+        ox, oy = GOAL_X + rng.uniform(2.5, 4.5), side * rng.uniform(2.6, 3.6)
+        ty = -side * rng.uniform(0.2, POST_Y - 0.25)
     return {"side": "left" if side > 0 else "right", "x": round(ox, 2), "y": round(oy, 2), "target_y": round(ty, 2),
             "speed": round(speed, 2)}
 
@@ -131,6 +138,8 @@ def main() -> None:
     ap.add_argument("--only", default="", help="fire just these shot numbers of --seed, in order, e.g. 4,6,13")
     ap.add_argument("--approach", type=float, default=1.5,
                     help="m/s to roll the ball to the shot's origin (0 = place it there at once)")
+    ap.add_argument("--origin", choices=("wide", "half"), default="wide",
+                    help="shot origins: wide (diagonal, 2.5-4.5 m out) or half (anywhere in team A's half)")
     ap.add_argument("--settle", type=float, default=0.5, help="s the ball rests at the origin before the shot")
     ap.add_argument("--quick", action="store_true",
                     help="after a goal or a stop: --keeper back on its goal line and the panel straight to PLAYING")
@@ -177,7 +186,7 @@ def main() -> None:
                     break
                 k += 1
                 n = ids[k - 1] if ids else k
-                shot = plan_shot(shot_rng(a.seed, n), first_side * (-1) ** (n - 1), pick_speed(n))
+                shot = plan_shot(shot_rng(a.seed, n), first_side * (-1) ** (n - 1), pick_speed(n), a.origin)
                 phase, t_phase = ("carry", now) if a.approach > 0 else ("settle", now)
                 if a.approach <= 0:
                     node.place(shot["x"], shot["y"])

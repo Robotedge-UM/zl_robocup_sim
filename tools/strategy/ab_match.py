@@ -341,7 +341,8 @@ def _run(a, n: int, tag: str) -> None:
         solo = not any(r[1] == "B" for r in a.roster)  # no opponent: nobody else to wait for at restarts
         keeper = next((r[0] for r in a.roster if r[1] == "A" and r[3] == "goal_keeper"), None)
         bg(f"python3 {HERE}/keeper_drill.py --every {a.keeper_drill} --seed {a.seed or n} "
-           f"--speed {shlex.quote(a.shot_speed)} --approach {a.shot_approach} --shots {a.drill_shots}" +
+           f"--speed {shlex.quote(a.shot_speed)} --approach {a.shot_approach} --shots {a.drill_shots} "
+           f"--origin {a.shot_origin} --settle {a.shot_settle}" +
            (f" --only {a.drill_shot_ids}" if a.drill_shot_ids else "") + (" --release-gates " if solo else " ") +
            (f"--quick --keeper {keeper} " if a.quick and keeper else "") +
            f"--out {out_dir}/{tag}.shots.jsonl", out_dir / f"{tag}.shooter.log", 10)
@@ -504,6 +505,10 @@ def main() -> None:
                          "chosen shots")
     ap.add_argument("--shot-approach", type=float, default=1.5, metavar="M_S",
                     help="keeper drill: speed the ball is rolled to each shot's start, m/s (0 = placed there at once)")
+    ap.add_argument("--shot-origin", choices=("wide", "half"), default="wide",
+                    help="keeper drill shot origins: wide (diagonal) or half (anywhere in team A's half)")
+    ap.add_argument("--shot-settle", type=float, default=0.5, metavar="S",
+                    help="keeper drill: seconds the ball rests at its origin before the shot (the keeper lines up)")
     ap.add_argument("--shot-speed", default="4-6", metavar="SPEED",
                     help="keeper drill shot speed, m/s: 5 (fixed), 3-6 (random in range) or 2,3,4,5 (each in turn, "
                          "once from each side) (default 4-6)")
