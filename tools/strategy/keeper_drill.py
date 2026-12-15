@@ -20,7 +20,7 @@ order, and a dropped shot is retried as the same shot. --shots N stops after N. 
 If play stops meanwhile (a goal, a set play) the shot is dropped and the open-play count starts again.
 
 With --quick, a goal or a stop does not wait for the robots to walk back: --keeper is put straight back on its goal
-line and the panel straight to PLAYING.
+line and the panel straight to PLAYING (--keep-robots: only the ball is reset; the robots stay where they are).
 
 With --release-gates (no opponent on the pitch) it also presses the panel's "robots in place" and "kicker ready"
 releases, so a goal or a restart doesn't hold the drill for the 30 s fallback.
@@ -149,6 +149,8 @@ def main() -> None:
     ap.add_argument("--settle", type=float, default=0.5, help="s the ball rests at the origin before the shot")
     ap.add_argument("--quick", action="store_true",
                     help="after a goal or a stop: --keeper back on its goal line and the panel straight to PLAYING")
+    ap.add_argument("--keep-robots", action="store_true",
+                    help="with --quick: after a goal or stop only the ball is reset, never a robot (you can move them yourself)")
     ap.add_argument("--keeper", default="robot_01", help="team A's keeper, for --quick")
     ap.add_argument("--release-gates", action="store_true",
                     help="no opponent: release their READY and kicker gates at once")
@@ -172,7 +174,8 @@ def main() -> None:
             elif now - last_good > 1.0:  # one missed poll must not drop a shot: keep the last snapshot for 1 s
                 snap = {}
             if a.quick and snap.get("state_name") in ("READY", "SET"):
-                node.keeper_home(a.keeper)
+                if not a.keep_robots:
+                    node.keeper_home(a.keeper)
                 node.place(0.0, 0.0)
                 node.roll(0.0, 0.0)
                 post(a.referee_url, {"cmd": "patch", "patch": {"state": 3}})

@@ -344,7 +344,7 @@ def _run(a, n: int, tag: str) -> None:
            f"--speed {shlex.quote(a.shot_speed)} --approach {a.shot_approach} --shots {a.drill_shots} "
            f"--origin {a.shot_origin} --settle {a.shot_settle}" +
            (f" --only {a.drill_shot_ids}" if a.drill_shot_ids else "") + (" --release-gates " if solo else " ") +
-           (f"--quick --keeper {keeper} " if a.quick and keeper else "") +
+           (f"--quick --keeper {keeper} " if a.quick and keeper else "") + ("--keep-robots " if a.keep_robots else "") +
            f"--out {out_dir}/{tag}.shots.jsonl", out_dir / f"{tag}.shooter.log", 10)
     time.sleep(a.boot_secs)
     if "全部机器人已站立" not in sim("standup", check=False):  # "all robots standing"
@@ -505,6 +505,8 @@ def main() -> None:
                          "chosen shots")
     ap.add_argument("--shot-approach", type=float, default=1.5, metavar="M_S",
                     help="keeper drill: speed the ball is rolled to each shot's start, m/s (0 = placed there at once)")
+    ap.add_argument("--keep-robots", action="store_true",
+                    help="keeper drill with --quick: never move a robot after the start (only the ball), so you can push them yourself")
     ap.add_argument("--shot-origin", choices=("wide", "half", "field"), default="wide",
                     help="keeper drill shot origins: wide (diagonal), half (anywhere in team A's half) or field (anywhere on the pitch)")
     ap.add_argument("--shot-settle", type=float, default=0.5, metavar="S",
