@@ -41,6 +41,10 @@ namespace mujoco {
 // deadlock if called when a lock is already held by the user script on the
 // same thread.
 class SimulateMutex : public std::recursive_mutex {};
+
+// Viewer hotkeys for the robot sim (robocup_sim fork): F8 presses not yet taken by the physics thread
+// ("push the goalkeeper", SimZ01StdRobocup). Every letter key is already a MuJoCo rendering toggle.
+extern std::atomic<int> g_hotkey_push;
 using MutexLock = std::unique_lock<std::recursive_mutex>;
 
 // Simulate states not contained in MuJoCo structures

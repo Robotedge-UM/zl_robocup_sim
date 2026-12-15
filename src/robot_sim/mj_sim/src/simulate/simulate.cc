@@ -1557,6 +1557,10 @@ void UiEvent(mjuiState* state) {
       }
       break;
 
+    case mjKEY_F8:  // robocup_sim: push the goalkeeper (SimZ01StdRobocup)
+      mj::g_hotkey_push.fetch_add(1, std::memory_order_acq_rel);
+      break;
+
     case mjKEY_ESCAPE:  // free camera
       sim->cam.type = mjCAMERA_FREE;
       sim->camera = 0;
@@ -1695,6 +1699,8 @@ void UiEvent(mjuiState* state) {
 
 namespace mujoco {
 namespace mju = ::mujoco::sample_util;
+
+std::atomic<int> g_hotkey_push{0};
 
 Simulate::Simulate(std::unique_ptr<PlatformUIAdapter> platform_ui, mjvCamera* cam, mjvOption* opt, mjvPerturb* pert,
                    bool is_passive)

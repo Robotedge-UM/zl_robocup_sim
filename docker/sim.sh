@@ -53,7 +53,9 @@ running() { [ "$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null || t
 in_ctr() {  # run a bash command in the container with ROS sourced
   running || die "container $NAME is not running (docker/sim.sh start)"
   local tty=(); [ -t 0 ] && [ -t 1 ] && tty=(-t)
-  docker exec -i "${tty[@]}" -w /ws "$NAME" bash -lc "source /opt/ros/humble/setup.bash; $*"
+  local envs=(); local v  # the sim's F8 goalkeeper push (SimZ01StdRobocup): force / duration / robot, if set here
+  for v in PUSH_POWER PUSH_DUR PUSH_ROBOT; do [ -n "${!v:-}" ] && envs+=(-e "$v=${!v}"); done
+  docker exec -i "${tty[@]}" "${envs[@]}" -w /ws "$NAME" bash -lc "source /opt/ros/humble/setup.bash; $*"
 }
 
 write_inventory() {

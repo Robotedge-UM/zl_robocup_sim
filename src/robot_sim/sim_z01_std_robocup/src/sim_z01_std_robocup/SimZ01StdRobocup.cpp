@@ -1,6 +1,7 @@
 #include "sim_z01_std_robocup/SimZ01StdRobocup.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -756,7 +757,27 @@ void SimZ01StdRobocup::ApplyPendingRequests(mjData* d) {
       changed = true;
     }
   }
-  const std::uint32_t push_mask = push_mask_.exchange(0, std::memory_order_acq_rel);
+  std::uint32_t push_mask = push_mask_.exchange(0, std::memory_order_acq_rel);
+  // F8 in the viewer: shove the goalkeeper in a random horizontal direction. PUSH_POWER = force (N, default 150),
+  // PUSH_DUR = duration (s, default 0.2), PUSH_ROBOT = robot number (default 1 = robot_01, the keeper).
+  if (mujoco::g_hotkey_push.exchange(0, std::memory_order_acq_rel) > 0) {
+    auto env_or = [](const char* name, double fallback) {
+      const char* v = std::getenv(name);
+      return (v != nullptr && *v != '\0') ? std::atof(v) : fallback;
+    };
+    const int r = static_cast<int>(env_or("PUSH_ROBOT", 1.0)) - 1;
+    if (r >= 0 && r < RobotModelSpec::kRobotCount && robots_[r]) {
+      static std::mt19937 rng{std::random_device{}()};
+      const double yaw = std::uniform_real_distribution<double>(-M_PI, M_PI)(rng);
+      const double force = env_or("PUSH_POWER", 150.0);
+      push_req_[r][0].store(force * std::cos(yaw), std::memory_order_relaxed);
+      push_req_[r][1].store(force * std::sin(yaw), std::memory_order_relaxed);
+      push_req_[r][2].store(env_or("PUSH_DUR", 0.2), std::memory_order_relaxed);
+      push_mask |= 1u << r;
+      RCLCPP_INFO(master_node_->get_logger(), "F8: random push on robot_0%d, %.0f N towards %.0f deg", r + 1, force,
+                  yaw * 180.0 / M_PI);
+    }
+  }
   for (int i = 0; i < RobotModelSpec::kRobotCount; ++i) {
     if ((push_mask & (1u << i)) != 0) {
       int body = mj_name2id(m_, mjOBJ_BODY, (robots_[i]->spec().mj_prefix + "torso_link").c_str());
