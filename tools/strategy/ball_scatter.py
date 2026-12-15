@@ -65,6 +65,8 @@ def main() -> None:
     ap.add_argument("--confirm", type=float, default=0.3, help="s the ball must stay out before it is dropped again")
     ap.add_argument("--referee-url", default="http://127.0.0.1:8090")
     ap.add_argument("--manager-url", default="http://127.0.0.1:8092")
+    ap.add_argument("--half", choices=("all", "+x", "-x"), default="all",
+                    help="drop only in this half (world frame; the keeper's team A defends +x)")
     ap.add_argument("--seed", type=int, default=None)
     a = ap.parse_args()
     hx, hy, gy = FIELDS[a.field]
@@ -72,7 +74,7 @@ def main() -> None:
     rclpy.init()
     node = Ball()
     last_auto_off, out_since, prev, n = 0.0, None, None, 0
-    print(f"ball_scatter: {a.field} pitch, random drops within {hx - a.inset:.1f} x {hy - a.inset:.1f} m", flush=True)
+    print(f"ball_scatter: {a.field} pitch, random drops within {hx - a.inset:.1f} x {hy - a.inset:.1f} m, half {a.half}", flush=True)
     while rclpy.ok():
         rclpy.spin_once(node, timeout_sec=TICK)
         now = time.monotonic()
@@ -111,7 +113,8 @@ def main() -> None:
             if snap:
                 http(a.referee_url, "/api/command", {"cmd": "patch", "patch": {key: int(snap.get(key, 0)) + 1}})
             why = f"goal in the {'+x' if goal_side > 0 else '-x'} goal ({key} +1)"
-        nx, ny = rng.uniform(-(hx - a.inset), hx - a.inset), rng.uniform(-(hy - a.inset), hy - a.inset)
+        lo, hi = {"all": (-(hx - a.inset), hx - a.inset), "+x": (0.5, hx - a.inset), "-x": (-(hx - a.inset), -0.5)}[a.half]
+        nx, ny = rng.uniform(lo, hi), rng.uniform(-(hy - a.inset), hy - a.inset)
         node.drop(nx, ny)
         prev = (nx, ny)
         print(f"{time.strftime('%H:%M:%S')} #{n} ball {why} at ({x:+.2f}, {y:+.2f}) -> dropped at ({nx:+.2f}, {ny:+.2f})",
