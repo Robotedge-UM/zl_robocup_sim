@@ -342,7 +342,7 @@ def _run(a, n: int, tag: str) -> None:
         keeper = next((r[0] for r in a.roster if r[1] == "A" and r[3] == "goal_keeper"), None)
         bg(f"python3 {HERE}/keeper_drill.py --every {a.keeper_drill} --seed {a.seed or n} "
            f"--speed {shlex.quote(a.shot_speed)} --approach {a.shot_approach} --shots {a.drill_shots} "
-           f"--origin {a.shot_origin} --settle {a.shot_settle}" +
+           f"--origin {a.shot_origin} --settle {a.shot_settle} --target {a.shot_target}" + (" --until-dead" if a.until_dead else "") +
            (f" --only {a.drill_shot_ids}" if a.drill_shot_ids else "") + (" --release-gates " if solo else " ") +
            (f"--quick --keeper {keeper} " if a.quick and keeper else "") + ("--keep-robots " if a.keep_robots else "") +
            f"--out {out_dir}/{tag}.shots.jsonl", out_dir / f"{tag}.shooter.log", 10)
@@ -507,6 +507,9 @@ def main() -> None:
                     help="keeper drill: speed the ball is rolled to each shot's start, m/s (0 = placed there at once)")
     ap.add_argument("--keep-robots", action="store_true",
                     help="keeper drill with --quick: never move a robot after the start (only the ball), so you can push them yourself")
+    ap.add_argument("--shot-target", choices=("any", "corner"), default="any", help="keeper drill: aim anywhere or at a corner")
+    ap.add_argument("--until-dead", action="store_true",
+                    help="keeper drill: next shot only once the ball has stopped or left the pitch")
     ap.add_argument("--shot-origin", choices=("wide", "half", "field"), default="wide",
                     help="keeper drill shot origins: wide (diagonal), half (anywhere in team A's half) or field (anywhere on the pitch)")
     ap.add_argument("--shot-settle", type=float, default=0.5, metavar="S",

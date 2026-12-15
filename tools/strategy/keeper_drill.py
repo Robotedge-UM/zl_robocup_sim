@@ -48,7 +48,9 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy
 GOAL_X, POST_Y, BALL_Z = -7.0, 1.3, 0.11  # team A's frame
 TICK = 0.05
 ARRIVE_M = 0.12          # close enough to the origin
-CARRY_TIMEOUT = 20.0     # s: give up rolling and place it (stuck against a robot, say)
+CARRY_TIMEOUT = 20.0
+TOUCH_Y = 4.5            # touch lines, team A's frame
+DEAD_SPEED = 0.3         # m/s: --until-dead counts the ball as stopped below this for 0.5 s     # s: give up rolling and place it (stuck against a robot, say)
 
 
 def snapshot(url: str) -> dict:
@@ -85,7 +87,7 @@ def speed_picker(spec: str, seed: int):
     return lambda n: float(spec)
 
 
-def plan_shot(rng: random.Random, side: int, speed: float, origin: str = "wide") -> dict:
+def plan_shot(rng: random.Random, side: int, speed: float, origin: str = "wide", target: str = "any") -> dict:
     """side +1 = from team A's left (+y in team A's frame, as its keeper faces +x), -1 = from its right.
     origin "wide": 2.5-4.5 m out, 2.6-3.6 m wide, aimed at the far half of the goal; "half": anywhere in team A's half
     (1.5-6.5 m out from the goal line, 0-4 m off the middle), aimed anywhere inside the posts (0.2 m in); "field": anywhere on
@@ -100,6 +102,8 @@ def plan_shot(rng: random.Random, side: int, speed: float, origin: str = "wide")
     else:
         ox, oy = GOAL_X + rng.uniform(2.5, 4.5), side * rng.uniform(2.6, 3.6)
         ty = -side * rng.uniform(0.2, POST_Y - 0.25)
+    if target == "corner":  # either corner, still on target: ball centre 0.15-0.3 m inside a post (radius 0.11)
+        ty = rng.choice((1, -1)) * rng.uniform(POST_Y - 0.3, POST_Y - 0.15)
     return {"side": "left" if side > 0 else "right", "x": round(ox, 2), "y": round(oy, 2), "target_y": round(ty, 2),
             "speed": round(speed, 2)}
 
@@ -111,12 +115,18 @@ class Shooter(Node):
         self.pub_ball = self.create_publisher(Point, "/sim/set_ball_pose", 10)
         self.pub_twist = self.create_publisher(Vector3, "/sim/set_ball_twist", 10)
         self.ball: tuple[float, float] | None = None  # team A's frame
+        self.ball_speed, self._t_ball = 0.0, 0.0
         self.pub_robot: dict[str, rclpy.publisher.Publisher] = {}
         self.create_subscription(Point, "/sim/ball_pose", self._on_ball,
                                  QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT))
 
     def _on_ball(self, m: Point) -> None:
+        now, prev = time.monotonic(), self.ball
         self.ball = (-m.x, -m.y)  # world -> team A's frame
+        if prev is not None and now - self._t_ball > 1e-3:
+            v = math.hypot(self.ball[0] - prev[0], self.ball[1] - prev[1]) / (now - self._t_ball)
+            self.ball_speed = 0.7 * self.ball_speed + 0.3 * v  # smoothed, m/s
+        self._t_ball = now
 
     def keeper_home(self, name: str) -> None:
         """Team A's keeper on its goal line's middle, facing the field (team A's frame (-6.5, 0, 0) in world)."""
@@ -146,6 +156,10 @@ def main() -> None:
                     help="m/s to roll the ball to the shot's origin (0 = place it there at once)")
     ap.add_argument("--origin", choices=("wide", "half", "field"), default="wide",
                     help="shot origins: wide (diagonal, 2.5-4.5 m out), half (anywhere in team A's half) or field (anywhere on the pitch)")
+    ap.add_argument("--target", choices=("any", "corner"), default="any",
+                    help="corner: every shot at one of the goal's corners (0.15-0.3 m inside a post), still on target")
+    ap.add_argument("--until-dead", action="store_true",
+                    help="wait for each shot's ball to stop (< 0.3 m/s) or leave the pitch (or a goal) before the next one")
     ap.add_argument("--settle", type=float, default=0.5, help="s the ball rests at the origin before the shot")
     ap.add_argument("--quick", action="store_true",
                     help="after a goal or a stop: --keeper back on its goal line and the panel straight to PLAYING")
@@ -195,12 +209,16 @@ def main() -> None:
                     break
                 k += 1
                 n = ids[k - 1] if ids else k
-                shot = plan_shot(shot_rng(a.seed, n), first_side * (-1) ** (n - 1), pick_speed(n), a.origin)
+                shot = plan_shot(shot_rng(a.seed, n), first_side * (-1) ** (n - 1), pick_speed(n), a.origin, a.target)
                 phase, t_phase = ("carry", now) if a.approach > 0 else ("settle", now)
                 if a.approach <= 0:
                     node.place(shot["x"], shot["y"])
             continue
 
+        if not in_play and phase == "flight":  # a goal or a set play: this shot is over
+            print(f"shot {n} over: play stopped ({snap.get('state_name')}/{snap.get('secondary_name')})", flush=True)
+            phase, open_play = "wait", 0.0
+            continue
         if not in_play:  # a goal or a set play meanwhile: drop this shot
             print(f"shot {n} dropped: play stopped ({snap.get('state_name')}/{snap.get('secondary_name')})", flush=True)
             k -= 1  # the same shot again next time
@@ -236,7 +254,17 @@ def main() -> None:
                 f.write(json.dumps(rec) + "\n")
             print(f"shot {n} from the {shot['side']} ({bx:+.2f}, {by:+.2f}) at y {shot['target_y']:+.2f}, "
                   f"{shot['speed']} m/s", flush=True)
-            phase, open_play = "wait", 0.0
+            phase, open_play, t_phase, t_slow = ("flight" if a.until_dead else "wait"), 0.0, now, None
+            continue
+
+        if phase == "flight":  # --until-dead: the next shot only once this ball has stopped or left the pitch
+            out = abs(bx) > -GOAL_X + 0.05 or abs(by) > TOUCH_Y + 0.05
+            slow = now - t_phase > 0.5 and node.ball_speed < DEAD_SPEED
+            t_slow = (t_slow or now) if slow else None
+            why = "out" if out else "stopped" if t_slow and now - t_slow > 0.5 else "timeout" if now - t_phase > 20 else ""
+            if why:
+                print(f"shot {n} over: ball {why} at ({bx:+.2f}, {by:+.2f})", flush=True)
+                phase, open_play = "wait", 0.0
 
 
 if __name__ == "__main__":
