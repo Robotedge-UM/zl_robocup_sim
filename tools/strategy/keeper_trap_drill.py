@@ -1066,7 +1066,7 @@ def render(trials: list[dict], out: Path, workspaces: Path, a, prev: list[dict] 
 def bring_up(a) -> None:
     sh = str(ba.SIM)
     subprocess.run([sh, "down"], check=False)
-    subprocess.run([sh, "up", "--robots", a.robot, "--ball-source", "fov", "--headless", "--no-layout",
+    subprocess.run([sh, "up", "--field", "small", "--robots", a.robot, "--ball-source", "fov", "--headless", "--no-layout",
                     "--brain-ws-a", a.brain_ws], check=True)
 
 
